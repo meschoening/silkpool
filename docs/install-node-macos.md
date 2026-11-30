@@ -102,7 +102,7 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.meschoening.sil
 curl -fsSL https://github.com/meschoening/silkpool/releases/download/v<hub version>/install.sh | sudo sh
 ```
 
-The package restarts the agent and the tray app, and running jobs carry on through the restart. The node stays enrolled.
+The package restarts the agent and the tray app, and running jobs carry on through the restart. The node stays enrolled. One tray app runs afterwards, whether it was started at sign-in or opened by hand: a tray app opened while another runs in the same account quits at once.
 
 Going back a version isn't supported: the package refuses to install an older version over a newer one. The copy isn't a way back either, so don't put it in place of the agent's state folder.
 
@@ -122,7 +122,7 @@ macOS has no package uninstaller, so Silkpool has its own. macOS lets it delete 
 sudo silkpool uninstall
 ```
 
-It deletes everything Silkpool put on the Mac: the program, the app, the launchd jobs, the service account, `/var/db/silkpool`, `/Library/Logs/Silkpool`, `/var/run/silkpool` and the package's receipt. While the Mac is still enrolled, it refuses and changes nothing.
+It stops the tray app in every account, one opened by hand too, and deletes everything Silkpool put on the Mac: the program, the app, the launchd jobs, the service account, `/var/db/silkpool`, `/Library/Logs/Silkpool`, `/var/run/silkpool` and the package's receipt. While the Mac is still enrolled, it refuses and changes nothing.
 
 Once it has stopped the agent, it can still stop short, keeping the service account and the agent's state: without Full Disk Access, or while a process still runs as the service account. It says why. Fix that, start the agent again, and run it again:
 
@@ -134,4 +134,4 @@ sudo silkpool uninstall
 
 The loop waits until the agent answers, since the uninstall asks it whether the Mac is enrolled.
 
-It leaves Silkpool's own entry in the Full Disk Access list, which you can remove as [Full Disk Access](macos-full-disk-access.md#removing-it) says.
+It leaves the tray app's lock, an empty file at `~/Library/Caches/io.github.meschoening.silkpool/tray.lock` in the home of each account that ran it, which you can delete. It leaves Silkpool's own entry in the Full Disk Access list, which you can remove as [Full Disk Access](macos-full-disk-access.md#removing-it) says.

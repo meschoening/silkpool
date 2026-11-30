@@ -78,8 +78,9 @@ const (
 	rerun = "start Silkpool's service with `sudo launchctl bootstrap system " + AgentPlist + "`, then run `sudo silkpool uninstall` again"
 )
 
-// Do boots the tray app out of each signed-in session that has it, and
-// the agent out of launchd, then deletes the service account, then
+// Do boots the tray app out of each signed-in session that has it, ends
+// every other tray app running from the app, as one opened by hand, and
+// boots the agent out of launchd, then deletes the service account, then
 // Removed, and last forgets the .pkg's receipt. It stops at the first
 // step that fails, and says which. A path that's a link is removed as
 // the link, never followed.
@@ -114,6 +115,9 @@ func (u Uninstall) Do(ctx context.Context) error {
 		if err := u.bootOut(ctx, "gui/"+uid+"/"+TrayLabel); err != nil {
 			return err
 		}
+	}
+	if err := u.endTrays(ctx); err != nil {
+		return err
 	}
 	if err := u.bootOut(ctx, AgentDomain+"/"+AgentLabel); err != nil {
 		return err
@@ -421,6 +425,92 @@ func (u Uninstall) bootOut(ctx context.Context, target string) error {
 	}
 	fmt.Fprintf(u.Log, "Stopped %s\n", target)
 	return nil
+}
+
+// endTrays ends every tray app still running from the app once the
+// LaunchAgent's jobs are booted out: one opened by hand, or relaunched
+// after an upgrade, runs outside the job, so booting the job out leaves
+// it, running from the app the uninstall deletes, its icon in the menu
+// bar (#379). It finds them by the program ps lists each process as,
+// which is AppBinary's path for each, even once the app is deleted, and
+// sends each SIGTERM, which ends the app, then waits, as bootOut does,
+// until it has exited. A list it can't read, or a tray app that still
+// runs once Gone is up, stops the uninstall with nothing deleted.
+func (u Uninstall) endTrays(ctx context.Context) error {
+	r, err := u.Run(ctx, "ps", "-axww", "-o", "pid=,comm=")
+	if err != nil {
+		return err
+	}
+	if r.Code != 0 {
+		return fmt.Errorf("ps exited %d: %s, so whether a tray app opened by hand still runs isn't known; nothing was deleted", r.Code, strings.TrimSpace(r.Stderr))
+	}
+	pids, err := trayProcesses(r.Stdout)
+	if err != nil {
+		return fmt.Errorf("ps %w, so whether a tray app opened by hand still runs isn't known; nothing was deleted", err)
+	}
+	if len(pids) > 0 && u.Running == nil {
+		return errors.New("can't check whether the tray apps opened by hand have exited; nothing was deleted")
+	}
+	for _, pid := range pids {
+		r, err := u.Run(ctx, "kill", "-TERM", strconv.Itoa(pid))
+		if err != nil {
+			return err
+		}
+		// One that exited by itself since ps listed it can't be signalled.
+		if r.Code != 0 {
+			if running, err := u.Running(pid); err != nil || running {
+				return fmt.Errorf("kill -TERM %d exited %d: %s, so the tray app opened by hand still runs; nothing was deleted", pid, r.Code, strings.TrimSpace(r.Stderr))
+			}
+		}
+	}
+	gone := u.Gone
+	if gone == 0 {
+		gone = 30 * time.Second
+	}
+	deadline := time.Now().Add(gone)
+	for _, pid := range pids {
+		for {
+			running, err := u.Running(pid)
+			if err != nil {
+				return fmt.Errorf("checking whether the tray app's process %d has exited: %w; nothing was deleted", pid, err)
+			}
+			if !running {
+				break
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("the tray app's process %d still ran %v after it was sent SIGTERM, so nothing was deleted", pid, gone)
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+		fmt.Fprintf(u.Log, "Stopped the tray app's process %d, which ran outside its LaunchAgent's job\n", pid)
+	}
+	return nil
+}
+
+// trayProcesses reads the IDs of the processes ps -o pid=,comm= lists as
+// running AppBinary, or says why it can't: each line is a process's ID
+// and the program it was started as, which may hold spaces.
+func trayProcesses(out string) ([]int, error) {
+	var pids []int
+	for line := range strings.Lines(out) {
+		f := strings.TrimSpace(line)
+		if f == "" {
+			continue
+		}
+		id, program, _ := strings.Cut(f, " ")
+		pid, err := strconv.Atoi(id)
+		if err != nil || pid <= 0 || strconv.Itoa(pid) != id {
+			return nil, fmt.Errorf("listed %q, which isn't a process", f)
+		}
+		if strings.TrimSpace(program) == AppBinary {
+			pids = append(pids, pid)
+		}
+	}
+	return pids, nil
 }
 
 // launchctl's exit codes for a job, or a domain, it hasn't got, as

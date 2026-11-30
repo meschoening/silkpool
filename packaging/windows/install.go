@@ -455,7 +455,7 @@ func (in Install) entries() error {
 	if err := m.SetRun(l.RunValue, l.RunCommand()); err != nil {
 		return fmt.Errorf("adding the tray app's Run entry: %w", err)
 	}
-	link, err := Shortcut{Target: l.TrayProgram(), WorkingDir: l.Dir, Description: AppName}.Bytes()
+	link, err := Shortcut{Target: l.TrayProgram(), WorkingDir: l.StartIn, Description: AppName}.Bytes()
 	if err != nil {
 		return err
 	}

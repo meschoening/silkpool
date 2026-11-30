@@ -35,8 +35,8 @@ var _ Machine = Local{}
 // LocalLayout is the layout on this machine: a node's, or a test's for
 // prefix, if it isn't "".
 func LocalLayout(prefix string) (Layout, error) {
-	var folders [3]string
-	for i, id := range []*windows.KNOWNFOLDERID{windows.FOLDERID_ProgramFiles, windows.FOLDERID_ProgramData, windows.FOLDERID_CommonPrograms} {
+	var folders [4]string
+	for i, id := range []*windows.KNOWNFOLDERID{windows.FOLDERID_ProgramFiles, windows.FOLDERID_ProgramData, windows.FOLDERID_CommonPrograms, windows.FOLDERID_System} {
 		f, err := windows.KnownFolderPath(id, 0)
 		if err != nil {
 			return Layout{}, fmt.Errorf("finding the machine's folders: %w", err)
@@ -44,12 +44,12 @@ func LocalLayout(prefix string) (Layout, error) {
 		folders[i] = f
 	}
 	if prefix == "" {
-		return Installed(folders[0], folders[1], folders[2]), nil
+		return Installed(folders[0], folders[1], folders[2], folders[3]), nil
 	}
 	if err := CheckPrefix(prefix); err != nil {
 		return Layout{}, err
 	}
-	return ForTest(prefix, folders[0], folders[1], folders[2]), nil
+	return ForTest(prefix, folders[0], folders[1], folders[2], folders[3]), nil
 }
 
 // Elevated reports whether this process runs with an administrator's

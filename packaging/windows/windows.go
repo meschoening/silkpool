@@ -101,6 +101,11 @@ type Layout struct {
 	// Shortcut is the Start-menu entry, a shell link in the Start menu's
 	// programs folder for every account.
 	Shortcut string
+	// StartIn is the folder the Start-menu entry starts the tray app in:
+	// the system folder, C:\Windows\System32, as the install starts it
+	// in too. It's never the programs' folder, which a running process
+	// whose current folder it is keeps Windows from deleting (#363).
+	StartIn string
 	// Prefix is a test's prefix, which install and uninstall are given
 	// with --prefix, or "" for a node's.
 	Prefix string
@@ -113,8 +118,9 @@ const AppName = "Silkpool"
 const SlotService = "SilkpoolSlot"
 
 // Installed is a node's layout, given the machine's Program Files,
-// ProgramData and the Start menu's programs folder for every account.
-func Installed(programFiles, programData, programs string) Layout {
+// ProgramData, the Start menu's programs folder for every account and
+// the system folder.
+func Installed(programFiles, programData, programs, system string) Layout {
 	return Layout{
 		Dir:         filepath.Join(programFiles, AppName),
 		Root:        filepath.Join(programData, AppName),
@@ -128,6 +134,7 @@ func Installed(programFiles, programData, programs string) Layout {
 		RunValue:    AppName,
 		AppsKey:     AppName,
 		Shortcut:    filepath.Join(programs, AppName+".lnk"),
+		StartIn:     system,
 	}
 }
 
@@ -136,7 +143,7 @@ func Installed(programFiles, programData, programs string) Layout {
 // Its folders and entries are named prefix without its last hyphen, and
 // the agent runs with the folder, pipe, account, node job and slots'
 // services named for the test.
-func ForTest(prefix, programFiles, programData, programs string) Layout {
+func ForTest(prefix, programFiles, programData, programs, system string) Layout {
 	name := strings.TrimSuffix(prefix, "-")
 	l := Layout{
 		Dir:         filepath.Join(programFiles, name),
@@ -150,6 +157,7 @@ func ForTest(prefix, programFiles, programData, programs string) Layout {
 		RunValue:    name,
 		AppsKey:     name,
 		Shortcut:    filepath.Join(programs, name+".lnk"),
+		StartIn:     system,
 		Prefix:      prefix,
 	}
 	l.AgentArgs = []string{"agent", "--root", l.Root, "--pipe", l.Pipe, "--account", l.Account.Name, "--node-job", l.NodeJob, "--slot-service", l.SlotService}

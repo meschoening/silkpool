@@ -6,7 +6,11 @@
 //     exits at once and shows nothing; opened by hand there, it shows
 //     the "needs an administrator account" state;
 //   - when the agent's version changes, it relaunches itself from the new
-//     binary.
+//     binary;
+//   - on macOS, started while another tray app runs in the account, it
+//     exits at once and shows nothing, so an upgrade, whose postinstall
+//     starts the LaunchAgent's as a tray app opened by hand relaunches
+//     itself, leaves one (#379).
 //
 // The sign-in entries, the Run entry on Windows and the LaunchAgent on
 // macOS, start it with --sign-in, SignInFlag. It exits 0 when it quits, so the
@@ -20,6 +24,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/meschoening/silkpool/internal/cli"
 	"github.com/meschoening/silkpool/internal/control"
@@ -28,6 +33,50 @@ import (
 // SignInFlag is the flag the sign-in entries start the app with, by its
 // name.
 const SignInFlag = "sign-in"
+
+// RelaunchedFlag is the flag a relaunch starts the app with, by its
+// name, so that it waits for the app it replaces to quit (TakeForApp).
+const RelaunchedFlag = "relaunched"
+
+// RelaunchWait is how long a relaunched app waits for the app it
+// replaces to let the account's lock go, which it does as it quits, just
+// after it has started the relaunch.
+const RelaunchWait = time.Minute
+
+// ErrTaken is Take's failure while another tray app holds the account's
+// lock.
+var ErrTaken = errors.New("another Silkpool tray app runs in this account")
+
+// TakeForApp takes the account's lock at path for the app, which quits
+// at once, showing nothing, with ErrTaken: one tray app runs in an
+// account, the first to take the lock. An app started by hand, at
+// sign-in or by the postinstall takes it only if it's free. One
+// relaunched waits up to RelaunchWait for it, since the app it replaces
+// holds it until it quits, after starting the relaunch. So after an
+// upgrade one runs, whether the old one was the LaunchAgent's or opened
+// by hand: the LaunchAgent's new one and the relaunch each take the lock
+// only if the other hasn't.
+func TakeForApp(path string, relaunched bool) (*Lock, error) {
+	var wait time.Duration
+	if relaunched {
+		wait = RelaunchWait
+	}
+	return Take(path, wait)
+}
+
+// RelaunchArgs are the arguments a relaunch starts the app with: args,
+// those it was started with, and RelaunchedFlag, once.
+func RelaunchArgs(args []string) []string {
+	var out []string
+	for _, a := range args {
+		name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		if strings.HasPrefix(a, "-") && name == RelaunchedFlag {
+			continue
+		}
+		out = append(out, a)
+	}
+	return append(out, "--"+RelaunchedFlag)
+}
 
 // An Action is what the app does on a reading, beyond showing it.
 type Action int

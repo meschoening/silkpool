@@ -78,6 +78,8 @@ var programs = map[string]string{
 	"pkgutil":   "/usr/sbin/pkgutil",
 	"who":       "/usr/bin/who",
 	"id":        "/usr/bin/id",
+	"ps":        "/bin/ps",
+	"kill":      "/bin/kill",
 }
 
 func runProgram(ctx context.Context, name string, args ...string) (macos.Result, error) {

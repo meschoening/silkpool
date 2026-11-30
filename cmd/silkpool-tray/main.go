@@ -13,12 +13,15 @@
 // SYSTEM, from "Connect the tray app to the agent's control channel".
 // Package lifecycle decides when it quits and relaunches:
 //
-//	silkpool-tray [--sign-in] [--fixture <name>]
+//	silkpool-tray [--sign-in] [--relaunched] [--fixture <name>]
 //
 // --sign-in says the sign-in entries started it, so in an account that
-// isn't an administrator's it exits at once and shows nothing. --fixture
-// shows a fixture state instead of the agent's, which the menu then
-// picks, to check the panel by hand.
+// isn't an administrator's it exits at once and shows nothing. On macOS,
+// it exits at once too, showing nothing, while another tray app runs in
+// the account, which --relaunched, as a relaunch starts it, waits a while
+// to quit (#379). --fixture shows a fixture state instead of the agent's,
+// which the menu then picks, to check the panel by hand, beside any tray
+// app that runs.
 //
 // It carries what "Test a Wails v3 tray app on macOS and Windows" found:
 //
@@ -83,9 +86,17 @@ func main() {
 	}
 	flags := flag.NewFlagSet("silkpool-tray", flag.ContinueOnError)
 	signIn := flags.Bool(lifecycle.SignInFlag, false, "the sign-in entries started it")
+	relaunched := flags.Bool(lifecycle.RelaunchedFlag, false, "a relaunch started it, so it waits for the app it replaces to quit")
 	fixture := flags.String("fixture", "", "show the fixture state named `name`, to check the panel by hand")
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		os.Exit(2)
+	}
+	var lock *lifecycle.Lock
+	if *fixture == "" {
+		var ok bool
+		if lock, ok = takeLock(log, *relaunched); !ok {
+			return
+		}
 	}
 	// The binary's path, read before an upgrade can rename it aside, is
 	// where the new one is once it has.
@@ -101,7 +112,7 @@ func main() {
 			if exe == "" {
 				return errNoBinary
 			}
-			cmd := lifecycle.Command(runtime.GOOS, exe, os.Args[1:])
+			cmd := lifecycle.Command(runtime.GOOS, exe, lifecycle.RelaunchArgs(os.Args[1:]))
 			if err := cmd.Start(); err != nil {
 				return err
 			}
@@ -122,6 +133,28 @@ func main() {
 	if err := a.run(); err != nil {
 		fail(err)
 	}
+	// The app holds the account's tray-app lock as long as it runs: once
+	// nothing uses it, the garbage collector would close it.
+	runtime.KeepAlive(lock)
+}
+
+// takeLock takes the account's tray-app lock, and reports whether the app
+// runs: it doesn't while another tray app holds it. A lock it can't read
+// lets the app run, saying so, as it did before there was one.
+func takeLock(log *slog.Logger, relaunched bool) (*lifecycle.Lock, bool) {
+	path, err := lifecycle.LockPath()
+	var lock *lifecycle.Lock
+	if err == nil {
+		lock, err = lifecycle.TakeForApp(path, relaunched)
+	}
+	switch {
+	case errors.Is(err, lifecycle.ErrTaken):
+		log.Info("silkpool-tray: " + err.Error() + ", so this one quits")
+		return nil, false
+	case err != nil:
+		log.Warn("can't tell whether another tray app runs in this account, so this one runs: " + err.Error())
+	}
+	return lock, true
 }
 
 // errNoBinary fails a relaunch when the app couldn't tell where its
