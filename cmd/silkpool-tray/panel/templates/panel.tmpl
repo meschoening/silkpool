@@ -1,4 +1,4 @@
-{{/* The panel's page, from a page: variant A, "Flyout", of "Prototype the tray and menu-bar panel", top to bottom. While the tray can't read the agent, the head and the state say why, the footer says it checks again, and the parts between are empty and hidden; and so while the machine isn't enrolled, with how to enroll it. The window is transparent over the OS's material (Acrylic on Windows, vibrancy on macOS), which also rounds its corners, so the page draws no ground of its own. It loads the shared live-update script and the panel's own, from files, with no inline style or script. Each part is live. */}}
+{{/* The panel's page, from a page: variant A, "Flyout", of "Prototype the tray and menu-bar panel", top to bottom. While the tray can't read the agent, the head and the state say why, the footer says it checks again, and the parts between are empty and hidden; and so while the machine isn't enrolled, with how to enroll it. The window is transparent over the OS's material (Acrylic on Windows, vibrancy on macOS), which also rounds its corners, so the page draws no ground of its own. It loads the panel's own script as the head is read, so it catches a link's first click, and the shared live-update script once the page is, from files, with no inline style or script. Each part is live. */}}
 {{define "page"}}<!doctype html>
 <html lang="en" data-os="{{.OS}}">
 <head>
@@ -8,8 +8,8 @@
 <title>Silkpool</title>
 <link rel="stylesheet" href="/assets/silkpool.css">
 <link rel="stylesheet" href="/panel.css">
+<script src="/panel.js"></script>
 <script src="/assets/live.js" defer></script>
-<script src="/panel.js" defer></script>
 </head>
 <body>
 <div class="pnl">

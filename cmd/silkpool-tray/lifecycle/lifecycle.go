@@ -7,10 +7,13 @@
 //     the "needs an administrator account" state;
 //   - when the agent's version changes, it relaunches itself from the new
 //     binary;
-//   - on macOS, started while another tray app runs in the account, it
-//     exits at once and shows nothing, so an upgrade, whose postinstall
-//     starts the LaunchAgent's as a tray app opened by hand relaunches
-//     itself, leaves one (#379).
+//   - one tray app runs in an account's session: started while another
+//     runs, it exits at once, so an upgrade, which starts the sign-in
+//     entry's app as one opened by hand relaunches itself, leaves one
+//     (#379), and opening the app again from the Start menu, Finder or
+//     its binary adds none (#387);
+//   - opened by hand, as from the Start menu, it shows its panel, or,
+//     while another runs, asks that one to show its own and exits.
 //
 // The sign-in entries, the Run entry on Windows and the LaunchAgent on
 // macOS, start it with --sign-in, SignInFlag. It exits 0 when it quits, so the
@@ -21,8 +24,9 @@ package lifecycle
 
 import (
 	"errors"
+	"fmt"
 	"os/exec"
-	"path/filepath"
+	"path"
 	"strings"
 	"time"
 
@@ -47,21 +51,40 @@ const RelaunchWait = time.Minute
 // lock.
 var ErrTaken = errors.New("another Silkpool tray app runs in this account")
 
-// TakeForApp takes the account's lock at path for the app, which quits
-// at once, showing nothing, with ErrTaken: one tray app runs in an
-// account, the first to take the lock. An app started by hand, at
-// sign-in or by the postinstall takes it only if it's free. One
-// relaunched waits up to RelaunchWait for it, since the app it replaces
-// holds it until it quits, after starting the relaunch. So after an
-// upgrade one runs, whether the old one was the LaunchAgent's or opened
-// by hand: the LaunchAgent's new one and the relaunch each take the lock
-// only if the other hasn't.
-func TakeForApp(path string, relaunched bool) (*Lock, error) {
+// ErrHandedOff is TakeForApp's failure for an app opened by hand while
+// another holds the lock, once it has asked that one to show its panel.
+var ErrHandedOff = fmt.Errorf("%w, which was asked to show its panel", ErrTaken)
+
+// ByHand reports whether the app was opened by hand, as from the Start
+// menu, Finder or its binary: started neither by the sign-in entries,
+// which the installers start it through too, nor by a relaunch.
+func ByHand(signIn, relaunched bool) bool { return !signIn && !relaunched }
+
+// TakeForApp takes the account's lock at path for the app, started at
+// sign-in or relaunched as the flags say, which quits at once with
+// ErrTaken: one tray app runs in an account's session, the first to take
+// the lock. An app started at sign-in or by an installer takes it only
+// if it's free, and quits showing nothing. So does one opened by hand,
+// but it asks the app running to show its panel first, failing with
+// ErrHandedOff, so opening Silkpool again shows the one that runs
+// (#387). One relaunched waits up to RelaunchWait for it, since the app
+// it replaces holds it until it quits, after starting the relaunch. So
+// after an upgrade one runs, whether the old one was the sign-in entry's
+// or opened by hand: the sign-in entry's new one and the relaunch each
+// take the lock only if the other hasn't.
+func TakeForApp(path string, signIn, relaunched bool) (*Lock, error) {
 	var wait time.Duration
 	if relaunched {
 		wait = RelaunchWait
 	}
-	return Take(path, wait)
+	lock, err := Take(path, wait)
+	if !errors.Is(err, ErrTaken) || !ByHand(signIn, relaunched) {
+		return lock, err
+	}
+	if err := Ask(path); err != nil {
+		return nil, errors.Join(ErrTaken, fmt.Errorf("can't ask it to show its panel: %w", err))
+	}
+	return nil, ErrHandedOff
 }
 
 // RelaunchArgs are the arguments a relaunch starts the app with: args,
@@ -145,11 +168,13 @@ func Command(goos, exe string, args []string) *exec.Cmd {
 
 // appBundle returns the app bundle exe is the binary of, as in
 // /Applications/Silkpool.app/Contents/MacOS/Silkpool, if it's in one.
+// exe is a macOS path, split at its slashes on any OS, since the tests
+// run on Windows too.
 func appBundle(exe string) (string, bool) {
-	macOS := filepath.Dir(exe)
-	contents := filepath.Dir(macOS)
-	bundle := filepath.Dir(contents)
-	if filepath.Base(macOS) != "MacOS" || filepath.Base(contents) != "Contents" || !strings.HasSuffix(bundle, ".app") {
+	macOS := path.Dir(exe)
+	contents := path.Dir(macOS)
+	bundle := path.Dir(contents)
+	if path.Base(macOS) != "MacOS" || path.Base(contents) != "Contents" || !strings.HasSuffix(bundle, ".app") {
 		return "", false
 	}
 	return bundle, true

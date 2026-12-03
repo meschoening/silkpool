@@ -16,12 +16,16 @@
 //	silkpool-tray [--sign-in] [--relaunched] [--fixture <name>]
 //
 // --sign-in says the sign-in entries started it, so in an account that
-// isn't an administrator's it exits at once and shows nothing. On macOS,
-// it exits at once too, showing nothing, while another tray app runs in
-// the account, which --relaunched, as a relaunch starts it, waits a while
-// to quit (#379). --fixture shows a fixture state instead of the agent's,
-// which the menu then picks, to check the panel by hand, beside any tray
-// app that runs.
+// isn't an administrator's it exits at once and shows nothing. One tray
+// app runs in an account's session: started while another runs, it exits
+// at once, which --relaunched, as a relaunch starts it, waits a while to
+// quit (#379). Opened by hand, with neither flag, as from the Start menu
+// or Finder, it shows its panel once its icon is made, or, while another
+// runs, asks that one to show its own and exits (#387); so does a
+// reopen of the running app on macOS, which Finder sends it in place of
+// starting another. --fixture shows a fixture state instead of the
+// agent's, which the menu then picks, to check the panel by hand, beside
+// any tray app that runs.
 //
 // It carries what "Test a Wails v3 tray app on macOS and Windows" found:
 //
@@ -29,9 +33,9 @@
 //     in every state but the amber Degraded one (icon_darwin.go);
 //   - the window's buttons are hidden on Windows, where a frameless tool
 //     window keeps its close button otherwise;
-//   - the panel's window is made when the icon is first clicked, so no
-//     hidden window takes the keyboard's focus as the app starts on
-//     Windows;
+//   - the panel's window is made when the panel first shows, on a click
+//     or as an app opened by hand starts, so no hidden window takes the
+//     keyboard's focus as the app starts on Windows;
 //   - the icon is made once the app has started, and nothing touches it
 //     before: one made earlier starts on a goroutine of Wails' own, which
 //     raced the readings that set its image (#286);
@@ -43,6 +47,8 @@
 //     changes without it (#364);
 //   - the window is as tall as the panel, so its buttons have room to
 //     wrap, as they do on macOS;
+//   - on macOS the panel is a non-activating panel, which takes clicks
+//     and the keyboard without the app becoming active (#389);
 //   - the exe carries version info (package versioninfo);
 //   - the corners are the OS's: 8 px on Windows 11, 12 px on macOS.
 package main
@@ -94,7 +100,7 @@ func main() {
 	var lock *lifecycle.Lock
 	if *fixture == "" {
 		var ok bool
-		if lock, ok = takeLock(log, *relaunched); !ok {
+		if lock, ok = takeLock(log, *signIn, *relaunched); !ok {
 			return
 		}
 	}
@@ -106,8 +112,10 @@ func main() {
 	}
 	host, _ := os.Hostname()
 	a := app{
-		life: &lifecycle.Lifecycle{SignIn: *signIn},
-		host: host,
+		life:   &lifecycle.Lifecycle{SignIn: *signIn},
+		byHand: lifecycle.ByHand(*signIn, *relaunched),
+		asks:   lock.Asks(),
+		host:   host,
 		relaunch: func() error {
 			if exe == "" {
 				return errNoBinary
@@ -139,18 +147,21 @@ func main() {
 }
 
 // takeLock takes the account's tray-app lock, and reports whether the app
-// runs: it doesn't while another tray app holds it. A lock it can't read
-// lets the app run, saying so, as it did before there was one.
-func takeLock(log *slog.Logger, relaunched bool) (*lifecycle.Lock, bool) {
+// runs: it doesn't while another tray app holds it, which, opened by
+// hand, it has asked to show its panel. A lock it can't read lets the app
+// run, saying so, as it did before there was one.
+func takeLock(log *slog.Logger, signIn, relaunched bool) (*lifecycle.Lock, bool) {
 	path, err := lifecycle.LockPath()
 	var lock *lifecycle.Lock
 	if err == nil {
-		lock, err = lifecycle.TakeForApp(path, relaunched)
+		lock, err = lifecycle.TakeForApp(path, signIn, relaunched)
 	}
 	switch {
 	case errors.Is(err, lifecycle.ErrTaken):
 		log.Info("silkpool-tray: " + err.Error() + ", so this one quits")
 		return nil, false
+	case lock != nil && err != nil:
+		log.Warn("silkpool-tray: " + err.Error())
 	case err != nil:
 		log.Warn("can't tell whether another tray app runs in this account, so this one runs: " + err.Error())
 	}
@@ -169,6 +180,12 @@ type app struct {
 	send panel.Sender
 	fake *source.Fake
 	life *lifecycle.Lifecycle
+	// byHand reports that the app was opened by hand, so it shows its
+	// panel once its icon is made.
+	byHand bool
+	// asks receives each time an app opened by hand asks this one to
+	// show its panel.
+	asks <-chan struct{}
 	// host is the machine's host name, which the panel shows until it
 	// reads the agent's status.
 	host string
@@ -198,8 +215,13 @@ type tray struct {
 	setting sync.Mutex
 	shown   icon.Shown
 
+	// showing is held while the panel shows or hides, but on macOS, so
+	// a click and an ask don't race in Wails' window and its record of
+	// it (ordered).
+	showing sync.Mutex
+
 	mu sync.Mutex
-	// window is the panel's, made when the icon is first clicked.
+	// window is the panel's, made when the panel first shows.
 	window *application.WebviewWindow
 }
 
@@ -241,6 +263,16 @@ func (a app) run() error {
 	})
 	t.app.Event.On("panel:height", t.fit)
 	t.app.Event.On("panel:shown", func(*application.CustomEvent) { t.resend() })
+	// Opened again from Finder, the running app is reopened, as no other
+	// starts. The hook shows the panel at the icon in place of Wails' own
+	// listener, which it cancels, and which would show it where it last
+	// was, at once with this.
+	if runtime.GOOS == "darwin" {
+		t.app.Event.RegisterApplicationEventHook(events.Mac.ApplicationShouldHandleReopen, func(e *application.ApplicationEvent) {
+			e.Cancel()
+			go t.show()
+		})
+	}
 
 	// The icon is made once the app has started, and nothing touches it
 	// or the window before: Wails starts an icon made earlier on a
@@ -261,6 +293,9 @@ func (a app) run() error {
 		case <-ready:
 		case <-ctx.Done():
 			return
+		}
+		if a.byHand {
+			t.show()
 		}
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
@@ -285,6 +320,9 @@ func (a app) run() error {
 				if err := p.Show(r); err != nil {
 					log.Error("can't show the status: " + err.Error())
 				}
+			case <-a.asks:
+				t.show()
+				continue
 			case <-tick.C:
 			}
 			t.setIcon(false)
@@ -305,7 +343,16 @@ func (t *tray) start(fake *source.Fake) {
 	t.followTheme(ti)
 	menu := t.menu(fake)
 	ti.SetMenu(menu)
-	ti.OnClick(func() { go t.toggle() })
+	ti.OnClick(func() {
+		// On macOS the click comes on the main thread, where the panel
+		// shows and hides in the order of the clicks and keys that ask
+		// it to (ordered), so it toggles there and then.
+		if runtime.GOOS == "darwin" {
+			t.toggle()
+		} else {
+			go t.toggle()
+		}
+	})
 	ti.OnRightClick(ti.ShowMenu)
 	// Wails' Windows tray groups radio items only on an update, so until
 	// then the one checked at start ignores clicks once another is picked.
@@ -332,24 +379,89 @@ func (t *tray) menu(fake *source.Fake) *application.Menu {
 	return m
 }
 
-// toggle shows the panel, or hides it if it's showing. The first click
-// makes its window.
+// ordered runs fn, which shows or hides the panel, in turn with the
+// others. On macOS that's on the main thread, where Escape and the
+// icon's clicks arrive, and are handled there and then, so the panel
+// shows and hides in the order a person asked; Wails runs a window's
+// key binding and tells of a lost focus later, on goroutines, which
+// could hide a panel a click had shown again since (#389). Elsewhere
+// it's under the showing lock.
+func (t *tray) ordered(fn func()) {
+	if runtime.GOOS == "darwin" {
+		application.InvokeSync(fn)
+		return
+	}
+	t.showing.Lock()
+	defer t.showing.Unlock()
+	fn()
+}
+
+// toggle shows the panel, or hides it if it's showing.
 func (t *tray) toggle() {
+	t.ordered(func() {
+		w, ti := t.panelWindow()
+		if w == nil {
+			return
+		}
+		if runtime.GOOS != "darwin" {
+			// Wails' toggle keeps a click on the icon from showing the
+			// panel that the click has just hidden by taking its focus
+			// on Windows.
+			ti.ToggleWindow()
+			return
+		}
+		// On macOS, whether the panel shows is read once, from the
+		// window itself. Wails reads it, in its toggle too, from the
+		// window's occlusion state, which changes only some time after a
+		// hide: the panel just hidden could read as showing, so a click
+		// on the icon hid it rather than show it (#389).
+		if panelShowing(w) {
+			w.Hide()
+			return
+		}
+		ti.ShowWindow()
+		focusPanel(w)
+	})
+}
+
+// show shows the panel at the icon, as a click does, if it isn't
+// showing, and gives it the keyboard: an app opened by hand shows it,
+// and so does one that another opened by hand asks to.
+func (t *tray) show() {
+	t.ordered(func() {
+		w, ti := t.panelWindow()
+		if w == nil {
+			return
+		}
+		ti.ShowWindow()
+		focusPanel(w)
+	})
+}
+
+// panelWindow returns the panel's window, which it makes the first time,
+// and the icon, or no window before the icon is made.
+func (t *tray) panelWindow() (*application.WebviewWindow, *application.SystemTray) {
 	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.icon == nil {
+		return nil, nil
+	}
 	w := t.window
 	if w == nil {
 		w = t.app.Window.NewWithOptions(application.WebviewWindowOptions{
-			Name:             "panel",
-			Title:            "Silkpool",
-			Width:            panel.Width,
-			Height:           420,
-			URL:              panel.Path,
-			Frameless:        true,
-			Hidden:           true,
-			AlwaysOnTop:      true,
-			DisableResize:    true,
-			HideOnFocusLost:  true,
-			HideOnEscape:     true,
+			Name:          "panel",
+			Title:         "Silkpool",
+			Width:         panel.Width,
+			Height:        420,
+			URL:           panel.Path,
+			Frameless:     true,
+			Hidden:        true,
+			AlwaysOnTop:   true,
+			DisableResize: true,
+			// On macOS the app hides it on Escape and as it loses focus,
+			// below.
+			HideOnFocusLost:  runtime.GOOS != "darwin",
+			HideOnEscape:     runtime.GOOS != "darwin",
 			BackgroundType:   application.BackgroundTypeTranslucent,
 			BackgroundColour: application.NewRGBA(0, 0, 0, 0),
 			// A frameless tool window keeps its system menu, so Windows
@@ -357,9 +469,19 @@ func (t *tray) toggle() {
 			MinimiseButtonState: application.ButtonHidden,
 			MaximiseButtonState: application.ButtonHidden,
 			CloseButtonState:    application.ButtonHidden,
+			// On macOS the panel is a non-activating panel, as menu-bar
+			// panels are: it takes the keyboard and clicks while the app
+			// stays inactive, so no click in it waits on the app's
+			// activation, which macOS may refuse or settle late. A panel
+			// shown in an app that hadn't become active lost the first
+			// click in it to that activation, which also hid it (#389).
 			Mac: application.MacWindow{
 				Backdrop:     application.MacBackdropTranslucent,
 				CornerRadius: 12,
+				WindowClass:  application.MacWindowClassPanel,
+				PanelPreferences: application.MacPanelPreferences{
+					NonActivating: true,
+				},
 			},
 			// Windows 11 rounds the Acrylic flyout's corners at 8 px.
 			Windows: application.WindowsWindow{
@@ -372,15 +494,27 @@ func (t *tray) toggle() {
 			w.Hide()
 			e.Cancel()
 		})
+		// On macOS, Escape hides it on the main thread as the key comes,
+		// as the app's key binding, which Wails runs there and then, not
+		// as the window's, which it runs later on a goroutine. Losing
+		// focus hides it unless it has the focus again by then, as Wails
+		// tells of the loss later, on a goroutine (#389).
+		if runtime.GOOS == "darwin" {
+			t.app.KeyBinding.Add("ESCAPE", func(application.Window) {
+				t.ordered(func() { w.Hide() })
+			})
+			w.OnWindowEvent(events.Common.WindowLostFocus, func(*application.WindowEvent) {
+				t.ordered(func() {
+					if !panelKey(w) {
+						w.Hide()
+					}
+				})
+			})
+		}
 		t.icon.AttachWindow(w).WindowOffset(offset())
 		t.window = w
 	}
-	ti := t.icon
-	t.mu.Unlock()
-	ti.ToggleWindow()
-	if w.IsVisible() {
-		focusPanel(w)
-	}
+	return w, t.icon
 }
 
 // fit makes the window as tall as the panel, which its script says it is,
