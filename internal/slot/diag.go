@@ -263,9 +263,11 @@ func (s *Slots) pruneLogs(now time.Time) error {
 		}
 		folders = append(folders, logFolder{e.Name(), info.ModTime(), size})
 	}
+	// With a slot's record unreadable, which runners are live is unknown:
+	// the prune waits for a later reset, rather than failing this one.
 	live, err := s.recordedRunners()
 	if err != nil {
-		return err
+		return nil
 	}
 	for _, runner := range prunable(folders, live, now) {
 		if err := os.RemoveAll(filepath.Join(dir, runner)); err != nil {

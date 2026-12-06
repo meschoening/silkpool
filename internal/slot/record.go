@@ -1,7 +1,9 @@
 package slot
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -31,13 +33,22 @@ func checkRunner(runner string) error {
 const runnerFile = "runner-name"
 
 // recordedRunner returns the runner slot n's record names, or "" if
-// there's none.
-func (s *Slots) recordedRunner(n int) string {
-	b, err := os.ReadFile(filepath.Join(s.Folder(n), runnerFile))
-	if runner := strings.TrimSpace(string(b)); err == nil && checkRunner(runner) == nil {
-		return runner
+// there's none: no record, or one that names no runner. A record that's
+// there but can't be read, as when another program holds it open alone,
+// is an error, never none: none tells Wait the runner is gone, and the
+// agent then resets its slot, ending its job (#395).
+func (l Layout) recordedRunner(n int) (string, error) {
+	b, err := os.ReadFile(filepath.Join(l.Folder(n), runnerFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
 	}
-	return ""
+	if err != nil {
+		return "", fmt.Errorf("can't read slot %d's record of its runner: %w", n, err)
+	}
+	if runner := strings.TrimSpace(string(b)); checkRunner(runner) == nil {
+		return runner, nil
+	}
+	return "", nil
 }
 
 // writeRecord writes value to a record file at path, readable by every
@@ -94,15 +105,19 @@ func (s *Slots) recordedRunners() ([]string, error) {
 // one Start last started there, until the slot's reset is done. A
 // restarted agent reads what the dead ones' logs say, and watches the
 // live ones again. With no slots' folder, there are none.
-func (s *Slots) Recorded() (map[int]string, error) {
-	slots, err := names(filepath.Join(s.Root, "slots"))
+func (l Layout) Recorded() (map[int]string, error) {
+	slots, err := names(filepath.Join(l.Root, "slots"))
 	if err != nil {
 		return nil, err
 	}
 	recorded := map[int]string{}
 	for _, name := range slots {
 		if n, err := strconv.Atoi(name); err == nil && n > 0 {
-			if runner := s.recordedRunner(n); runner != "" {
+			runner, err := l.recordedRunner(n)
+			if err != nil {
+				return nil, err
+			}
+			if runner != "" {
 				recorded[n] = runner
 			}
 		}

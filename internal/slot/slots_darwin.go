@@ -379,8 +379,13 @@ func (s *Slots) signal(ctx context.Context, n int, runner, sig string) error {
 // slot's last runner was another. A job of the slot's label that launchd
 // loaded from another plist isn't Silkpool's, and is an error.
 func (s *Slots) status(ctx context.Context, n int, runner string) (launchd.Status, error) {
-	if s.recordedRunner(n) != runner {
-		return launchd.Status{}, ErrGone
+	// A record that can't be read is an error, never ErrGone, which Wait
+	// would give the agent as the listener's end (#395).
+	if ours, err := s.isRecorded(n, runner); err != nil || !ours {
+		if err == nil {
+			err = ErrGone
+		}
+		return launchd.Status{}, err
 	}
 	st, err := s.ctl.Print(ctx, s.Domain, s.JobLabel(n))
 	if err != nil {

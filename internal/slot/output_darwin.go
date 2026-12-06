@@ -108,7 +108,7 @@ func (s *Slots) outputFolder() error {
 // reads there may be another job's as well as the listener's; the worker
 // check (WorkerUp) reads the job's processes, not its output.
 func (s *Slots) LiveLog(n int, runner string) string {
-	if s.recordedRunner(n) == runner {
+	if ours, _ := s.isRecorded(n, runner); ours {
 		if b, err := os.ReadFile(s.outputRecord(n)); err == nil {
 			if name := strings.TrimSpace(string(b)); outputName.MatchString(name) {
 				return filepath.Join(s.output(), name)
@@ -210,7 +210,11 @@ func (s *Slots) collectOutput(n int) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if runner := s.recordedRunner(n); runner != "" {
+	runner, err := s.recordedRunner(n)
+	if err != nil {
+		return fi.Size(), err
+	}
+	if runner != "" {
 		if err := copyOutput(f, fi.Size(), s.RunnerLogs(runner), s.ListenerLog(runner)); err != nil {
 			return fi.Size(), fmt.Errorf("can't copy runner %s's listener output: %w", runner, err)
 		}

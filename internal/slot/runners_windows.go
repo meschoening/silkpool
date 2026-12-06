@@ -293,21 +293,30 @@ func (s *Slots) control(ctx context.Context, n int, runner string, send func(nam
 	if err := checkRunner(runner); err != nil {
 		return err
 	}
-	if s.recordedRunner(n) != runner {
-		return nil
-	}
 	name := s.ServiceName(n)
 	deadline := time.Now().Add(s.hostWait)
 	for {
-		st, err := s.services.State(name)
-		if err != nil || st != winslot.Active {
-			return err
-		}
-		err = send(name)
-		if err == nil || errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE) {
+		// A record that can't be read is asked again, as a refused control
+		// is: it doesn't say the runner is another's (#395).
+		ours, err := s.isRecorded(n, runner)
+		if err == nil && !ours {
 			return nil
 		}
-		if !errors.Is(err, windows.ERROR_SERVICE_CANNOT_ACCEPT_CTRL) || time.Now().After(deadline) {
+		if err == nil {
+			var st winslot.State
+			st, err = s.services.State(name)
+			if err != nil || st != winslot.Active {
+				return err
+			}
+			err = send(name)
+			if err == nil || errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE) {
+				return nil
+			}
+			if !errors.Is(err, windows.ERROR_SERVICE_CANNOT_ACCEPT_CTRL) {
+				return err
+			}
+		}
+		if time.Now().After(deadline) {
 			return err
 		}
 		select {
@@ -335,7 +344,14 @@ func (s *Slots) Wait(ctx context.Context, n int, runner string) (Exit, error) {
 	tick := time.NewTicker(s.poll)
 	defer tick.Stop()
 	for {
-		if s.recordedRunner(n) != runner {
+		// A record that can't be read is an error, which the agent asks
+		// again after: never ErrGone, which it takes for the listener's
+		// end, and then resets the slot, ending the job (#395).
+		ours, err := s.isRecorded(n, runner)
+		if err != nil {
+			return Exit{}, err
+		}
+		if !ours {
 			return Exit{}, ErrGone
 		}
 		st, err := s.services.State(name)
@@ -381,8 +397,8 @@ func (s *Slots) WorkerUp(_ context.Context, n int, runner string) (bool, error) 
 	if err := checkRunner(runner); err != nil {
 		return false, err
 	}
-	if s.recordedRunner(n) != runner {
-		return false, nil
+	if ours, err := s.isRecorded(n, runner); !ours {
+		return false, err
 	}
 	read := winslot.Programs
 	if s.programs != nil {

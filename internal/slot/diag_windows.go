@@ -24,7 +24,10 @@ type logOwner = *windows.SID
 // prunes the runners' folders, as of now. Without a recorded runner or
 // an account, there's nothing to copy.
 func (s *Slots) copyLogs(n int, sid string, now time.Time) (node.Run, error) {
-	runner := s.recordedRunner(n)
+	runner, err := s.recordedRunner(n)
+	if err != nil {
+		return node.Run{}, err
+	}
 	if runner == "" || sid == "" {
 		return node.Run{}, nil
 	}
