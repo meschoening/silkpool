@@ -23,10 +23,10 @@ import (
 // folder in it, each the agent's and the Administrators' alone,
 // protected from what's above, so nothing a data drive's root grants
 // (Authenticated Users may change it, by default) reaches them, but for
-// the service account passing through, which it needs, since a slot's
-// token can't bypass traverse checking (ADR 0020); and that folder,
-// data, which also gives the service account full control, inherited by
-// what its jobs make there. So the account reaches data by its path
+// the service account passing through, so it reaches data by its path
+// whether its token bypasses traverse checking or not (ADR 0023); and
+// that folder, data, which also gives the service account full
+// control, inherited by what its jobs make there. So the account reaches data by its path
 // without seeing anything else in the root. None may be a link or a
 // junction. A folder already there gets its descriptor again only if
 // it differs, since giving data one again would rewrite the DACL of

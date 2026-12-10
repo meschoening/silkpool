@@ -174,7 +174,8 @@ func (s *Slots) ReadyDesktop(ctx context.Context, n int, account string) node.Ev
 	} else if on != a.Name {
 		return fail(fmt.Errorf("%s isn't signed in at the console, so desktop jobs can't run in their session", a.Name))
 	}
-	if err := writeRecord(filepath.Join(s.Folder(n), desktopFile), a.record()); err != nil {
+	// The job's started hook reads the record as the account (#422).
+	if err := s.writeShared(filepath.Join(s.Folder(n), desktopFile), []byte(a.record()+"\n")); err != nil {
 		return fail(fmt.Errorf("can't record slot %d's desktop account: %w", n, err))
 	}
 	// A folder an earlier preparation left may hold what a job of the
@@ -235,7 +236,10 @@ func (s *Slots) startDesktop(ctx context.Context, n int, runner string, config s
 			return err
 		}
 	}
-	if err := writeRecord(filepath.Join(s.Folder(n), profileFile), seatbelt(a.Home)); err != nil {
+	// The job's sandbox-exec reads the profile as the account, and ends
+	// with 65, running nothing, if it can't: it's mode 0644 whatever the
+	// agent's umask (#422).
+	if err := s.writeShared(filepath.Join(s.Folder(n), profileFile), []byte(seatbelt(a.Home)+"\n")); err != nil {
 		return fmt.Errorf("can't write slot %d's Seatbelt profile: %w", n, err)
 	}
 	before, err := s.leftovers(ctx, a)
@@ -339,7 +343,7 @@ func (s *Slots) Answer(_ context.Context, n int, runner string, approve bool) er
 	if approve {
 		verdict = "approve"
 	}
-	return writeRecord(filepath.Join(s.Folder(n), AnswerFile), runner+"\n"+verdict)
+	return s.writeShared(filepath.Join(s.Folder(n), AnswerFile), []byte(runner+"\n"+verdict+"\n"))
 }
 
 // Console returns the name of the account signed in at the console, the

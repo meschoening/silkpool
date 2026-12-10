@@ -38,9 +38,10 @@ const guardMask = fileWriteData | fileAppendData | fileWriteEA | fileDeleteChild
 
 // readGuardMask is what the read guard denies the account in what the
 // read check found it could read: all a file or folder's rights but
-// reading its attributes and its DACL, and waiting on it. Jobs run
-// without bypassing traverse checking, so nothing below a folder so
-// guarded can be reached either (ADR 0020).
+// reading its attributes and its DACL, and waiting on it (ADR 0020). A
+// job bypasses traverse checking, so a file below a folder so guarded
+// that its own DACL lets the account read stays readable by its full
+// path, though the folder can't be listed (ADR 0023).
 const readGuardMask = 0x1f01ff &^ (fileReadAttributes | readControl | synchronize)
 
 // The rights the read guard leaves.

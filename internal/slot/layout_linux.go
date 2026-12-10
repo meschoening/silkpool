@@ -17,9 +17,9 @@ type Layout struct {
 	Name string
 	// Root is Silkpool's state folder. The service account's home is
 	// Root/home, slot N's folder is Root/slots/N, and everything else in
-	// Root is state that no slot may see. Root and Root/slots must stay
-	// open to every account, so that the service account reaches its
-	// home and the slots' folders.
+	// Root is state that no slot may see. Root is root's and the
+	// account's own group's, mode 0750, so that the account reaches its
+	// home and the slots' folders and no other account does (#427).
 	Root string
 	// Logs is the agent's log folder. Each runner's listener output goes
 	// to its folder there, Logs/runners/<runner>. No slot may see it.

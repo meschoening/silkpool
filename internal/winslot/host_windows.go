@@ -137,7 +137,7 @@ func (c *controls) take(cmd svc.Cmd) {
 // A session is the account the listener runs as: its token, and end,
 // which unloads its profile and closes the token. Tests run the host
 // with no token, as themselves, or with their own token, which the host
-// takes bypassing traverse checking from as it does from the account's.
+// starts the listener with as it does the account's.
 type session struct {
 	token windows.Token
 	end   func() error
@@ -192,17 +192,14 @@ func (h host) host(log *os.File, stop, kill <-chan struct{}, started func(pid in
 	}
 	defer s.end()
 	env := os.Environ()
-	// The listener, and so every job, runs as the account's token without
-	// bypassing traverse checking (WithoutTraverseBypass, ADR 0020).
-	var runAs windows.Token
+	// The listener, and so every job, runs as the account's token as the
+	// logon gave it, bypassing traverse checking as every token does:
+	// without that, NTFS refuses any path's normalized name, which Rust's
+	// std::fs::canonicalize asks for (ADR 0023, #428).
 	if s.token != 0 {
 		if env, err = s.token.Environ(false); err != nil {
 			return 0, fmt.Errorf("reading %s's environment: %w", h.spec.Account, err)
 		}
-		if runAs, err = WithoutTraverseBypass(s.token); err != nil {
-			return 0, fmt.Errorf("%s's token: %w", h.spec.Account, err)
-		}
-		defer runAs.Close()
 	}
 	// The host holds the node job as long as its listener runs, so the
 	// job and its limits outlive the agent's restarts. With no node job,
@@ -226,7 +223,7 @@ func (h host) host(log *os.File, stop, kill <-chan struct{}, started func(pid in
 	cmd.Stdout, cmd.Stderr = log, log
 	// The listener gets a console of its own, with no window, for the
 	// host to attach to and send Ctrl+C.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(runAs), CreationFlags: windows.CREATE_NO_WINDOW}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(s.token), CreationFlags: windows.CREATE_NO_WINDOW}
 	if err := takeCtrlC(); err != nil {
 		return 0, fmt.Errorf("letting the listener take Ctrl+C: %w", err)
 	}

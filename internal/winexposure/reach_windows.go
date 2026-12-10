@@ -6,11 +6,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Reaches checks that the account, acting as account, a token without
-// bypassing traverse checking as a slot's runner has (ADR 0020), can
-// open the folder at path to list it and make files and folders in it,
-// as a job using it must: every folder on its way must let the account
-// pass through. It fails, naming path, if it can't.
+// Reaches checks that the account, acting as account, the token a
+// slot's runner has, can open the folder at path to list it and make
+// files and folders in it, as a job using it must. It fails, naming
+// path, if it can't.
 func Reaches(account windows.Token, path string) error {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {

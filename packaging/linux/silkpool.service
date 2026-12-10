@@ -7,17 +7,19 @@ Description=Silkpool agent
 Documentation=https://github.com/meschoening/silkpool
 Wants=network-online.target
 After=network-online.target
+# What StateDirectory= would imply (below).
+RequiresMountsFor=/var/lib/silkpool
 
 [Service]
 Type=notify
 ExecStart=/usr/bin/silkpool agent
-# /var/lib/silkpool stays open to every account, so that each slot
-# account reaches its own folders there: the runner application refuses
-# to start unless it can read every folder above its root. The agent
-# keeps its own state and the installs closed (ADR 0008), and each
-# slot's units hide everything here but the slot's own folder.
-StateDirectory=silkpool
-StateDirectoryMode=0755
+# The agent makes /var/lib/silkpool itself, root's and the service
+# account's group's, mode 0750: the account reaches its own folders
+# there, as the runner application needs to read every folder above its
+# root, and no other account does (#427). It's no StateDirectory=, whose
+# mode systemd would put back at each start. The agent keeps
+# its own state and the installs closed (ADR 0008), and each slot's
+# units hide everything here but the slot's own folder.
 # The agent's own log, and each runner's listener output and copied
 # _diag logs in runners/<runner>/.
 LogsDirectory=silkpool

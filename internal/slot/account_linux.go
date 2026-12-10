@@ -181,7 +181,7 @@ func (l Layout) judge(f found, record int) plan {
 // Slots.Ready holds a lock around it, and the package runs it before the
 // agent starts.
 func (l Layout) PrepareAccount() error {
-	if err := l.openRoot(); err != nil {
+	if err := l.makeRoot(); err != nil {
 		return err
 	}
 	name := l.Account()
@@ -227,21 +227,24 @@ func (l Layout) PrepareAccount() error {
 	if err := ownedDir(l.Home(), f.uid, f.gid, 0o700); err != nil {
 		return fmt.Errorf("can't make the service account's home: %w", err)
 	}
+	if err := l.lockRoot(f.gid); err != nil {
+		return fmt.Errorf("can't close %s to every account but the service account: %w", l.Root, err)
+	}
 	return l.record(f.uid)
 }
 
-// openRoot makes Root, if it isn't there, and checks it's open to every
-// account, so that the service account reaches its home and the slots'
-// folders.
-func (l Layout) openRoot() error {
-	if err := os.MkdirAll(l.Root, 0o755); err != nil {
-		return err
-	}
-	if fi, err := os.Stat(l.Root); err != nil || fi.Mode().Perm()&0o001 == 0 {
-		return fmt.Errorf("the service account can't reach its home through %s (%v): it must be open to every account", l.Root, err)
-	}
-	return nil
-}
+// makeRoot makes Root, if it isn't there, closed to every account until
+// lockRoot opens it to the service account.
+func (l Layout) makeRoot() error { return os.MkdirAll(l.Root, 0o750) }
+
+// lockRoot locks Root to the service account, whose own group is gid
+// (lockedDir), so that the account reaches its home and the slots'
+// folders and no other account passes through (#427). A job owns the
+// folders it writes and may open them up, and its units leave out
+// RestrictSUIDSGID, so it can make a set-user-ID file there; it must be
+// one no other account can reach, or that account could run it as the
+// service account, outside the sandbox.
+func (l Layout) lockRoot(gid int) error { return lockedDir(l.Root, gid) }
 
 // create makes the service account, which f says doesn't exist.
 func (l Layout) create(f found) error {

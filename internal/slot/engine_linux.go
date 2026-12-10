@@ -381,12 +381,13 @@ short-name-mode = "permissive"
 	return nil
 }
 
-// engineFolders makes slot n's engine folder, root's, and its state,
+// engineFolders makes slot n's engine folder, locked to the account
+// (lockedDir), and its state,
 // the service account's, uid's and gid's, mode 0700, and its target's
 // store, which the account owns too. The state is the slot's reset's to
 // delete: one that's there is a crashed start's, and is replaced.
 func (s *Slots) engineFolders(n int, store string, uid, gid int) error {
-	if err := ownedDir(s.Engine(n), 0, 0, 0o755); err != nil {
+	if err := lockedDir(s.Engine(n), gid); err != nil {
 		return err
 	}
 	if err := os.RemoveAll(s.engineState(n)); err != nil {
@@ -499,14 +500,16 @@ func (s *Slots) waitSocket(ctx context.Context, unit, sock, log string) error {
 
 // engineSandbox is the sandbox of a slot's engine (#380): the runners'
 // file system (sandbox), hiding hidden and letting it write writable,
-// without the five settings rootless containers can't run under:
+// without the four settings rootless containers can't run under:
 //
 //   - NoNewPrivileges, since newuidmap and newgidmap, which map the
 //     account's subordinate IDs, are set-user-ID or have capabilities;
-//   - RestrictSUIDSGID, since images hold set-user-ID files;
 //   - ProtectKernelTunables and ProtectKernelLogs, whose masks over /proc
 //     keep a container from mounting a /proc of its own;
 //   - ProtectHostname, which does the same to /proc/sys/kernel.
+//
+// Neither unit has RestrictSUIDSGID (sandbox), which images' set-user-ID
+// files would also need gone.
 //
 // It gets /dev/net/tun, for its network, and a /run of its own, owned by
 // the account, uid and gid, with the resolver's folder the machine's
@@ -516,7 +519,7 @@ func (s *Slots) waitSocket(ctx context.Context, unit, sock, log string) error {
 // /var/run/docker.sock into every job's container, finds the engine's
 // own socket there (dockerLink).
 func (s *Slots) engineSandbox(uid, gid int, hidden []string, writable ...string) []property {
-	loosened := []string{"NoNewPrivileges", "RestrictSUIDSGID", "ProtectKernelTunables", "ProtectKernelLogs", "ProtectHostname"}
+	loosened := []string{"NoNewPrivileges", "ProtectKernelTunables", "ProtectKernelLogs", "ProtectHostname"}
 	var props []property
 	for _, p := range s.sandbox(hidden, writable...) {
 		if !slices.Contains(loosened, p.Name) {

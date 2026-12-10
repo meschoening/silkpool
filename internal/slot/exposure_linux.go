@@ -45,25 +45,24 @@ func (e *Exposed) Error() string { return e.Detail }
 
 // Ready readies slot n for a runner, as PrepareSlot asks, and returns
 // what the node applies: Prepared, or PrepareFailed with SlotCantStart or
-// SlotExposed. It makes the slot's folder and checks the machine's
-// service account (PrepareAccount), runs the account-wide clean if it's
+// SlotExposed. It checks the machine's service account (PrepareAccount)
+// and makes the slot's folder, locked to it, runs the account-wide clean if it's
 // due, holding the slot while it waits for every slot to be idle
 // (cleanFirst), readies the cache's folder, holding the slot while a
 // folder another target filled is still there (cacheFirst), then runs
 // the machine's exposure check (Check). Any
 // failure but a hit is SlotCantStart: the slot can't be vouched for.
 func (s *Slots) Ready(ctx context.Context, n int) node.Event {
-	err := s.folders(n)
-	if err != nil {
-		err = fmt.Errorf("couldn't make slot %d's folder: %w", n, err)
-	}
 	var cant *CantStart
+	s.account.Lock()
+	err := s.PrepareAccount()
+	s.account.Unlock()
+	if err != nil && !errors.As(err, &cant) {
+		err = fmt.Errorf("couldn't prepare the service account: %w", err)
+	}
 	if err == nil {
-		s.account.Lock()
-		err = s.PrepareAccount()
-		s.account.Unlock()
-		if err != nil && !errors.As(err, &cant) {
-			err = fmt.Errorf("couldn't prepare the service account: %w", err)
+		if err = s.folders(n); err != nil {
+			err = fmt.Errorf("couldn't make slot %d's folder: %w", n, err)
 		}
 	}
 	if err == nil {

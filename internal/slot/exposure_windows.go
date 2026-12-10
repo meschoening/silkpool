@@ -194,16 +194,10 @@ func (s *Slots) lookAs(sid string) (v winexposure.View, own string, a winexposur
 	if a.SID, err = windows.StringToSid(sid); err != nil {
 		return v, "", a, nil, fmt.Errorf("the service account's SID %q: %w", sid, err)
 	}
-	logon, err := s.logOn(s.Account.Name, sid)
-	if err != nil {
+	// It acts as the token a job runs as: the account's, as its logon
+	// gives it (ADR 0023).
+	if a.Token, err = s.logOn(s.Account.Name, sid); err != nil {
 		return v, "", a, nil, fmt.Errorf("can't log on as the service account: %w", err)
-	}
-	// It acts as the token a job runs as: the account's, without
-	// bypassing traverse checking (ADR 0020).
-	a.Token, err = winslot.WithoutTraverseBypass(logon)
-	logon.Close()
-	if err != nil {
-		return v, "", a, nil, fmt.Errorf("can't act as the service account: %w", err)
 	}
 	return v, own, a, func() { a.Token.Close() }, nil
 }
@@ -335,7 +329,7 @@ func (s *Slots) Check(ctx context.Context) error {
 	// account's jobs can reach (#381).
 	for _, c := range s.served() {
 		if err := winexposure.Reaches(a.Token, c.folder); err != nil {
-			return fmt.Errorf("%w. Let it pass through the folders above, or name another folder for the cache", err)
+			return fmt.Errorf("%w. Let it list the folder and make files and folders in it, or name another folder for the cache", err)
 		}
 	}
 	return nil

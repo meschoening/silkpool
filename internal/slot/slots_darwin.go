@@ -290,7 +290,9 @@ func (s *Slots) startAs(ctx context.Context, n int, runner string, config secret
 	if err := s.writeHook(n); err != nil {
 		return err
 	}
-	if err := writeRecord(s.Folder(n)+"/"+runnerFile, runner); err != nil {
+	// A desktop job's started hook may read it as the console's account,
+	// whatever the agent's umask (#422).
+	if err := s.writeShared(s.Folder(n)+"/"+runnerFile, []byte(runner+"\n")); err != nil {
 		return fmt.Errorf("can't record runner %s in slot %d: %w", runner, n, err)
 	}
 	path := root + "/" + configFile

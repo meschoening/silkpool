@@ -361,6 +361,14 @@ func (s *Slots) properties(n int, runner string, log dbus.UnixFD, cache string) 
 // writable (ADRs 0007 and 0014): the service account as User=, the
 // slots' slice, a read-only system, no homes, and the decided
 // protections. A writable path that starts with "-" may be missing.
+//
+// It leaves out RestrictSUIDSGID (#427): systemd's filter for it can't
+// see openat2's mode, so it refuses every openat2 with ENOSYS, and tar,
+// since Ubuntu's fix for CVE-2025-45582, opens each member's folder with
+// openat2 and gives up, so no job could unpack its actions.
+// NoNewPrivileges keeps a set-user-ID file a job makes from giving it
+// anything in the unit, and every folder it can write is the account's
+// alone (0700) or the unit's own /tmp, so nobody else can run one.
 func (s *Slots) sandbox(hidden []string, writable ...string) []property {
 	inaccessible := make([]string, len(hidden))
 	for i, p := range hidden {
@@ -382,7 +390,7 @@ func (s *Slots) sandbox(hidden []string, writable ...string) []property {
 	for _, name := range []string{
 		"PrivateTmp", "NoNewPrivileges", "PrivateDevices", "PrivateIPC", "RemoveIPC",
 		"ProtectKernelTunables", "ProtectKernelModules", "ProtectKernelLogs", "ProtectControlGroups",
-		"ProtectClock", "ProtectHostname", "RestrictSUIDSGID", "LockPersonality",
+		"ProtectClock", "ProtectHostname", "LockPersonality",
 	} {
 		props = append(props, property{name, dbus.MakeVariant(true)})
 	}

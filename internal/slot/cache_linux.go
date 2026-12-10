@@ -15,8 +15,8 @@ import (
 )
 
 // makeCache makes target's cache folder on Linux: the cache's root
-// folder root and target's folder in it, which root owns, mode 0755, so
-// the service account reaches its own folder, and that folder, data,
+// folder root, which root owns, mode 0755, and target's folder in it,
+// locked to the service account (lockedDir), and that folder, data,
 // which the account owns, mode 0700. Each slot's unit hides every other
 // target's folder, and may write only to its own (hidden). A root the
 // operator named must be one the units can reach (checkCacheRoot).
@@ -34,10 +34,11 @@ func (s *Slots) makeCache(root, target string) error {
 		}
 	}
 	data := cacheIn(root, target)
-	for _, dir := range []string{root, filepath.Dir(data)} {
-		if err := ownedDir(dir, 0, 0, 0o755); err != nil {
-			return err
-		}
+	if err := ownedDir(root, 0, 0, 0o755); err != nil {
+		return err
+	}
+	if err := lockedDir(filepath.Dir(data), a.gid); err != nil {
+		return err
 	}
 	return ownedDir(data, a.uid, a.gid, 0o700)
 }
