@@ -74,6 +74,9 @@ func (a *applying) apply(e Event) {
 	case DropTarget:
 		a.dropTarget(e)
 		return
+	case Authorize:
+		a.authorize(e)
+		return
 	case TargetLost:
 		a.targetLost(e.Target)
 		return
@@ -109,8 +112,14 @@ func (a *applying) apply(e Event) {
 				a.emit(ChangeRefused{Reason: node.ErrNoBudget})
 				break
 			}
+			if desktopOn(c.Event) {
+				a.emit(ChangeRefused{Reason: node.ErrDesktopNotLocal})
+				break
+			}
 			a.send(n, c.ID, c)
 		case node.Dismiss:
+			a.send(n, c.ID, c)
+		case node.Answer:
 			a.send(n, c.ID, c)
 		}
 	case Replied:
@@ -242,6 +251,19 @@ func (a *applying) unconfirm(n *Node) {
 // refuses a budget on a Mac.
 func (n Node) mac() bool { return n.Platform == runnerapp.OSXARM64 }
 
+// desktopOn reports whether e turns desktop jobs, or running them
+// without asking, on, which only the node itself may do (ADR 0022). The
+// Hub never sends it: the node would refuse it anyway.
+func desktopOn(e availability.Event) bool {
+	switch e := e.(type) {
+	case availability.SetDesktop:
+		return e.On
+	case availability.SetDesktopAuto:
+		return e.On
+	}
+	return false
+}
+
 // send sends n a command, if it's connected, and otherwise refuses it.
 func (a *applying) send(n *Node, id string, message node.Event) {
 	if !n.Connected {
@@ -286,7 +308,11 @@ func (a *applying) delivered(n *Node, e Delivered) {
 			a.emit(Store{Entry: n.fromOutbox(entry)})
 			n.Stored = entry.Seq
 			if r, ok := entry.What.(node.RunnerVersionRefused); ok {
-				a.emit(RunnerVersionRefused{Node: n.ID, Target: n.Target, Version: r.Version})
+				// The node runs one version for every target it has, so the
+				// refusal is each target's to check.
+				for _, t := range n.Targets() {
+					a.emit(RunnerVersionRefused{Node: n.ID, Target: t, Version: r.Version})
+				}
 			}
 		}
 	}
@@ -304,7 +330,7 @@ func (a *applying) runnerAppChanged(e RunnerAppChanged) {
 	t.RunnerApp = e.Version
 	a.putTarget(e.Target, t)
 	for _, n := range a.p.Nodes {
-		if n.Connected && n.Target == e.Target {
+		if n.Connected && n.Uses(e.Target) {
 			a.emit(Send{Node: n.ID, Message: a.p.settings(n)})
 		}
 	}
@@ -314,10 +340,27 @@ func (a *applying) runnerAppChanged(e RunnerAppChanged) {
 // it's new.
 func (a *applying) addTarget(e AddTarget) {
 	t, held := a.p.Targets[e.Target]
-	t.Scope = e.Scope
+	t.Scope, t.Authorized = e.Scope, slices.Clone(e.Authorized)
 	a.putTarget(e.Target, t)
 	if !held {
 		a.store(Entry{At: a.now, Origin: e.Origin, What: AddedTarget{Target: e.Target}})
+	}
+}
+
+// authorize gives each target e names that the pool holds its new list
+// of authorized users, and sends the settings of every connected node
+// that uses one of them, whose list it is.
+func (a *applying) authorize(e Authorize) {
+	for _, key := range e.Targets {
+		if t, ok := a.p.Targets[key]; ok {
+			t.Authorized = slices.Clone(e.Logins)
+			a.putTarget(key, t)
+		}
+	}
+	for _, n := range a.p.Nodes {
+		if n.Connected && slices.ContainsFunc(e.Targets, n.Uses) {
+			a.emit(Send{Node: n.ID, Message: a.p.settings(n)})
+		}
 	}
 }
 
@@ -340,21 +383,33 @@ func (a *applying) putTarget(key string, t Target) {
 	a.p.Targets[key] = t
 }
 
-// settings returns n's Hub settings: its target, what the target covers,
-// and the target's runner version with the SHA-256 for n's platform. A
-// node without a target, or whose target the pool doesn't hold, gets
-// settings that say so. A version has a SHA-256 for every platform
-// Silkpool supports, so only a node whose platform is unknown gets no
-// version: it has nothing to install, and its slots fail as with no
-// install, as Runner application unavailable.
+// settings returns n's Hub settings: its target and what it covers, its
+// slots' own targets and what they cover, the newest runner version
+// among its targets, with the SHA-256 for n's platform, and its targets'
+// list of authorized users. Every target of a node has one owner, and so
+// one GitHub connection and one list (ADR 0005), so it's its first
+// target's. A node with no target, or whose target has no list, gets
+// none, and takes no runners. A target the
+// pool doesn't hold covers nothing and has no version. A version has a
+// SHA-256 for every platform Silkpool supports, so only a node whose
+// platform is unknown gets no version: it has nothing to install, and
+// its slots fail as with no install, as Runner application unavailable.
 func (p Pool) settings(n Node) node.HubSettings {
-	t, ok := p.Targets[n.Target]
-	if !ok {
-		return node.HubSettings{Target: n.Target}
+	s := node.HubSettings{Target: n.Target, Scope: p.Targets[n.Target].Scope}
+	for _, st := range n.SlotTargets {
+		s.SlotTargets = append(s.SlotTargets, node.SlotTarget{Slots: st.Slots, Target: st.Target, Scope: p.Targets[st.Target].Scope})
 	}
-	s := node.HubSettings{Target: n.Target, Scope: t.Scope}
-	if sum := t.RunnerApp.SHA256[n.Platform]; sum != "" {
-		s.RunnerApp = node.RunnerApp{Version: t.RunnerApp.Version, SHA256: sum}
+	var newest runnerapp.Version
+	for _, key := range n.Targets() {
+		if v := p.Targets[key].RunnerApp; newest.Version == "" || runnerapp.Compare(v.Version, newest.Version) > 0 {
+			newest = v
+		}
+	}
+	if sum := newest.SHA256[n.Platform]; sum != "" {
+		s.RunnerApp = node.RunnerApp{Version: newest.Version, SHA256: sum}
+	}
+	if targets := n.Targets(); len(targets) > 0 {
+		s.Authorized = slices.Clone(p.Targets[targets[0]].Authorized)
 	}
 	return s
 }

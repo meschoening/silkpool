@@ -116,7 +116,14 @@ func (s *Slots) surveyAs(ctx context.Context, sid string) (string, winexposure.R
 		return "", winexposure.Report{}, err
 	}
 	defer done()
-	req := v.Request(own, s.Root, s.Logs)
+	// The cache's root is the slots' own, wherever the operator put it
+	// (#381): a survey that walked it would count its folders shared
+	// places, which the clean's sweep would empty.
+	skip := []string{s.Root, s.Logs}
+	if root := s.madeRoot(); root != "" {
+		skip = append(skip, root)
+	}
+	req := v.Request(own, skip...)
 	if s.scope != nil {
 		req = winexposure.Request{Walk: s.scope, Skip: req.Skip}
 	}
@@ -268,7 +275,9 @@ func (s *Slots) readSurvey(sid string) (survey, error) {
 // account through that token, at each entry at the top of the system
 // drive outside the OS folders, each home in Users but the account's
 // own profile, each entry at the top of another fixed drive but its OS
-// folders, and Silkpool's state and logs (winexposure.View). What the
+// folders, Silkpool's state and logs, and what's in the cache's folder
+// but the folder that's served, which is the slots' own (cacheProbes,
+// #381) (winexposure.View). What the
 // account can read, but Silkpool's own, it guards first, and the
 // survey's places in the folders of the OS's software it guards again
 // (guard, ADR 0020); then it counts what the account can still read, and
@@ -296,7 +305,12 @@ func (s *Slots) Check(ctx context.Context) error {
 		return fmt.Errorf("the exposure check couldn't run: %w", err)
 	}
 	defer done()
-	visible, unseen, err := winexposure.Look(ctx, a, v.Probes(own, s.state(), s.Logs))
+	cache, err := s.cacheProbes()
+	if err != nil {
+		return fmt.Errorf("the exposure check couldn't read the cache's folder: %w", err)
+	}
+	private := append([]string{s.state(), s.Logs}, cache...)
+	visible, unseen, err := winexposure.Look(ctx, a, v.Probes(own, private...))
 	if err != nil {
 		return fmt.Errorf("the exposure check couldn't run: %w", err)
 	}
@@ -308,7 +322,7 @@ func (s *Slots) Check(ctx context.Context) error {
 		// It looks again at what's there now, so an entry made while it
 		// guarded is looked at too.
 		if v, err = s.readView(); err == nil {
-			visible, unseen, err = winexposure.Look(ctx, a, v.Probes(own, s.state(), s.Logs))
+			visible, unseen, err = winexposure.Look(ctx, a, v.Probes(own, private...))
 		}
 		if err != nil {
 			return fmt.Errorf("the exposure check couldn't run: %w", err)
@@ -317,21 +331,31 @@ func (s *Slots) Check(ctx context.Context) error {
 	if hits := winexposure.Hits(v.System, visible, unseen, rep); len(hits) > 0 {
 		return &winexposure.Exposed{Detail: winexposure.Detail(hits), Hits: hits}
 	}
+	// The cache's folder, wherever the operator put it, must be one the
+	// account's jobs can reach (#381).
+	for _, c := range s.served() {
+		if err := winexposure.Reaches(a.Token, c.folder); err != nil {
+			return fmt.Errorf("%w. Let it pass through the folders above, or name another folder for the cache", err)
+		}
+	}
 	return nil
 }
 
 // guard denies the account a, recording each first in the guard ledger,
 // what the check found it could read (winexposure.GuardReads), but
 // what holds Silkpool's own folders or the account's profile, own, which
-// it needs, and which stays a hit; and, again, each shared place in the
+// it needs, and what's in the cache's folder, Silkpool's own too (#381),
+// each of which stays a hit; and, again, each shared place in the
 // folders of the OS's software that the latest survey, rep, found, or
 // that a survey guarded, topmost, as the ledger records them, since a
 // program may have set its DACL again (winexposure.GuardPlaces). It
 // returns rep with the places that are guarded now left out (ADR 0020).
 func (s *Slots) guard(ctx context.Context, a winexposure.Account, system, own string, visible []string, rep winexposure.Report) (winexposure.Report, error) {
 	needed := []string{s.Root, s.state(), s.Logs, own}
+	root := s.madeRoot()
 	reads := slices.DeleteFunc(slices.Clone(visible), func(p string) bool {
-		return slices.ContainsFunc(needed, func(n string) bool { return n != "" && winexposure.Under(canonical(n), canonical(p)) })
+		return root != "" && winexposure.Under(canonical(p), canonical(root)) ||
+			slices.ContainsFunc(needed, func(n string) bool { return n != "" && winexposure.Under(canonical(n), canonical(p)) })
 	})
 	inChange := func(p winexposure.Place) bool {
 		return slices.ContainsFunc(winexposure.ChangeRoots(system), func(r string) bool { return winexposure.Under(p.Path, r) })

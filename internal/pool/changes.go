@@ -3,9 +3,11 @@ package pool
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/meschoening/silkpool/internal/availability"
 	"github.com/meschoening/silkpool/internal/node"
 )
 
@@ -78,6 +80,14 @@ type PoolLabelChanged struct{ From, To string }
 // on it.
 type GitHubConnectionAdded struct{ Account string }
 
+// AuthorizedUsersSet records that the operator made Logins the list of
+// authorized users of the GitHub connection to Account (ADR 0021), in
+// place of From.
+type AuthorizedUsersSet struct {
+	Account      string
+	From, Logins []string
+}
+
 // UnknownTarget refuses giving a node a target the Hub doesn't hold.
 type UnknownTarget struct{ Target string }
 
@@ -85,28 +95,106 @@ func (e UnknownTarget) Error() string {
 	return fmt.Sprintf("the Hub has no target %q: add it first", e.Target)
 }
 
-// retarget gives n its new target, sends it its Hub settings if it's
-// connected, retires its runners, and writes it, unless n is a tombstone
-// or already has the target. A target the pool doesn't hold is refused.
+// NoNodeTarget refuses giving slots of Node a target while the node has
+// none of its own, which every other slot would run jobs for.
+type NoNodeTarget struct{ Node string }
+
+func (e NoNodeTarget) Error() string {
+	return fmt.Sprintf("%s has no target: give it one first, for every slot, then give slots their own", e.Node)
+}
+
+// OtherOwner refuses giving slots of Node a target, Target, whose owner,
+// Owner, isn't that of the node's other targets, Has. Slots on a machine
+// share one service account, so a node serves one owner (ADR 0005).
+type OtherOwner struct{ Node, Target, Owner, Has string }
+
+func (e OtherOwner) Error() string {
+	return fmt.Sprintf("%s belongs to %s, and %s runs jobs for %s: slots on a machine aren't kept apart, so a node runs jobs for one owner's targets", e.Target, e.Owner, e.Node, e.Has)
+}
+
+// retarget gives n's slots their new target, sends n its Hub settings if
+// it's connected, retires its runners, and writes it, unless n is a
+// tombstone or its slots already have the target. A target the pool
+// doesn't hold is refused, and so is giving slots a target while n has
+// none, or one whose owner isn't that of n's other targets.
 func (a *applying) retarget(n *Node, e Retarget) {
-	if !n.Removed.IsZero() || n.Target == e.Target {
+	if !n.Removed.IsZero() {
+		return
+	}
+	target, slots := n.Retargeted(e.Target, e.Slots)
+	if target == n.Target && slices.Equal(slots, n.SlotTargets) {
 		return
 	}
 	if _, ok := a.p.Targets[e.Target]; !ok {
 		a.emit(ChangeRefused{Reason: UnknownTarget{Target: e.Target}})
 		return
 	}
-	a.store(Entry{Node: n.ID, At: a.now, Origin: e.Origin, What: Retargeted{From: n.Target, To: e.Target}})
-	n.Target = e.Target
+	if e.Slots != 0 && n.Target == "" {
+		a.emit(ChangeRefused{Reason: NoNodeTarget{Node: n.Name}})
+		return
+	}
+	if owner, has := a.p.owner(e.Target), a.p.owner(n.Target); e.Slots != 0 && !strings.EqualFold(owner, has) {
+		a.emit(ChangeRefused{Reason: OtherOwner{Node: n.Name, Target: e.Target, Owner: owner, Has: has}})
+		return
+	}
+	from := n.Target
+	if e.Slots != 0 {
+		from = n.TargetOf(e.Slots.Lowest())
+		for _, slot := range e.Slots.Numbers() {
+			if n.TargetOf(slot) != from {
+				from = ""
+			}
+		}
+	}
+	a.store(Entry{Node: n.ID, At: a.now, Origin: e.Origin, What: Retargeted{From: from, To: e.Target, Slots: e.Slots}})
+	n.Target, n.SlotTargets = target, slots
 	if n.Connected {
 		a.emit(Send{Node: n.ID, Message: a.p.settings(*n)})
 	}
 	a.emit(RetireRunners{Node: n.ID})
 }
 
+// Retargeted returns the target and slot targets n has once Retarget
+// gives its slots target: with no slots, target for every slot, and
+// otherwise target for slots, kept apart from n's own target only where
+// it differs.
+func (n Node) Retargeted(target string, slots node.SlotSet) (string, []SlotTarget) {
+	if slots == 0 {
+		return target, nil
+	}
+	var out []SlotTarget
+	for slot := 1; slot <= availability.MaxSlotLimit; slot++ {
+		t := n.TargetOf(slot)
+		if slots.Has(slot) {
+			t = target
+		}
+		if t == n.Target {
+			continue
+		}
+		i := slices.IndexFunc(out, func(st SlotTarget) bool { return st.Target == t })
+		if i < 0 {
+			out = append(out, SlotTarget{Target: t})
+			i = len(out) - 1
+		}
+		out[i].Slots |= node.SlotsOf(slot)
+	}
+	return n.Target, out
+}
+
+// owner returns the owner of the target key, as its scope names it: the
+// repository's owner, or the organization. Each owner is one GitHub
+// account, and so one of the Hub's GitHub connections.
+func (p Pool) owner(key string) string {
+	return p.Targets[key].Scope.Owner
+}
+
 // Retargeted records that the operator moved the entry's node From one
-// target To another, or to its first.
-type Retargeted struct{ From, To string }
+// target To another, or to its first: every slot, or only Slots. From is
+// empty if the slots had no one target before.
+type Retargeted struct {
+	From, To string
+	Slots    node.SlotSet
+}
 
 // Sign-ins to the dashboard are written too, under the Connections
 // filter: every one of the operator's, and a refused one, by a GitHub

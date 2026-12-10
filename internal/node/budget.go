@@ -22,14 +22,20 @@ var ErrNoBudget = errors.New("macOS can't hold a node's slots to a memory or CPU
 
 // A Machine is what the node knows of the machine it runs on, which the
 // agent tells it as it starts and as it enrolls: its size, which bounds
-// a budget, and whether it's macOS, which can't hold one.
+// a budget, whether it's macOS, which can't hold one, and its OS's
+// version, which the Hub shows on the node's page.
 type Machine struct {
 	// RAM is the machine's memory, in bytes, and CPUs its logical CPU
 	// count.
 	RAM  int64
 	CPUs int
-	// MacOS reports a Mac, which has no budget.
+	// MacOS reports a Mac, which has no budget, and Linux a Linux
+	// machine, the only one whose slots run containers (#380).
 	MacOS bool
+	Linux bool
+	// OSVersion is the OS's name and version, as diagnostics shows it,
+	// such as "macOS 27.2.1", or empty from an agent that didn't say.
+	OSVersion string
 }
 
 // budgets reports whether the node holds its slots to a budget on m: a

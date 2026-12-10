@@ -41,7 +41,7 @@ func (d *Dashboard) nodeHistory(det hubops.Detail, hist hubops.Activity) nodeHis
 		for i < len(entries) && entries[i].when.After(det.Seen) {
 			i++
 		}
-		open := activityEntry{HistoryLine: d.hubClock().OpenGap(det.Seen), Key: "open", At: det.Seen.UTC().Format(time.RFC3339), when: det.Seen}
+		open := activityEntry{HistoryLine: d.historyClock().OpenGap(det.Seen), Key: "open", At: det.Seen.UTC().Format(time.RFC3339), when: det.Seen}
 		entries = slices.Insert(entries, i, open)
 	}
 	return nodeHistory{Events: events{Days: d.days(entries), Bare: true}, All: activityPath("", det.Name, time.Time{})}

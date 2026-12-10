@@ -27,13 +27,21 @@ sudo silkpool enroll <code>
 
 A code works once, for 24 hours. The machine enrolls under its host name, unless you give `--name`. A new node is **Paused indefinitely**, with auto-resume off and one slot.
 
-A node runs jobs for one **target**: the repository, or the organization's runner group, where its runners register. The machine enrolls with the Hub's default target. The first target the Hub gets, in the last step of its setup, becomes the default, and `sudo silkpool-hub target default <target>` changes it. A node that enrolls while the Hub has no target has none, and `silkpool resume` refuses it, with "The node has no target: choose a target first." To give it one, finish the Hub's setup, or add a target on the dashboard's **Targets** page, and choose the node's target on its page there, under **Runs jobs for**, or on the Hub's machine:
+A node runs jobs for a **target**: the repository, or the organization's runner group, where its runners register. The machine enrolls with the Hub's default target. The first target the Hub gets, in the last step of its setup, becomes the default, and `sudo silkpool-hub target default <target>` changes it. A node that enrolls while the Hub has no target has none, and `silkpool resume` refuses it, with "The node has no target: choose a target first." To give it one, finish the Hub's setup, or add a target on the dashboard's **Targets** page, and choose the node's target on its page there, under **Runs jobs for**, or on the Hub's machine:
 
 ```sh
 sudo silkpool-hub node set-target <node> <target>
 ```
 
 `sudo silkpool-hub target list` lists the Hub's targets.
+
+A node can run jobs for more than one target, one for each slot. An organization's runner group can cover many of its repositories, but a personal account has no runner groups, so this is how one node serves two of your repositories. Give a slot, or a range of them, a target of its own on the node's dashboard page, under **Slots**, or on the Hub's machine:
+
+```sh
+sudo silkpool-hub node set-target <node> <target> --slots 2-3
+```
+
+Slots you don't name keep the target they have, and `set-target` without `--slots` gives every slot the one target again. A slot runs jobs for its one target, so the node needs a slot limit of at least 2 to take jobs for two targets, and a slot above the slot limit takes none. Every target of a node must belong to one GitHub account, since the slots on a machine aren't kept apart from each other: the Hub refuses another account's target. `sudo silkpool-hub node list` shows each node's targets, and its slots' own.
 
 Check its auto-resume and its slot limit, as [Everyday use](everyday-use.md) says, then put it on duty:
 
@@ -50,7 +58,7 @@ silkpool resume
 | `/usr/bin/silkpool` | the node's CLI, and its agent service |
 | `/usr/lib/systemd/system/silkpool.service` | the agent's service, which the package enables and starts. It idles until the machine is enrolled. |
 | `/usr/lib/systemd/system/silkpool.slice` | the slice every slot runs in |
-| `/var/lib/silkpool` | the agent's state, in `state`, only root's; the runner application's installs; and each slot's folder |
+| `/var/lib/silkpool` | the agent's state, in `state`, only root's; the runner application's installs; each slot's folder, with its container engine's while containers are on; and the cache, while it's on |
 | `/var/log/silkpool` | the agent's log, and each runner's logs, only root's |
 | Silkpool's service account | the account every slot runs as, with its home in `/var/lib/silkpool` |
 | `/run/silkpool` | the CLI's socket |
@@ -63,17 +71,70 @@ If the agent's service isn't running, start it with `sudo systemctl start silkpo
 
 Every slot runs its jobs as Silkpool's service account: a standard account that can't log in, isn't in `sudo` or any admin group, and is made when the package is installed and deleted when it's removed. Each slot's jobs also run in a systemd sandbox of their own.
 
+- **Only authorized GitHub users' jobs run.** A job runs only if the user it's for, the user who started or re-ran it and, for a pull request, the pull request's author are all on the list of authorized users of its target's GitHub connection. Otherwise the slot ends the job before any of its steps, `if: always()` ones included, GitHub marks it failed, and the Hub's Activity names who wasn't listed. The list starts as you: see [Authorized users](install-hub-linux.md#authorized-users). It doesn't defend against a compromised dependency or action in a listed user's own code, or a listed user's stolen token. A node whose Hub sends no list, as an older Hub doesn't, takes no jobs, and shows Degraded until the Hub is upgraded.
 - **Defended:** a job can't read or change your files, the agent or the Hub. It can't see `/home`, `/root`, `/mnt`, `/media`, or any other top-level folder outside the OS folders. When its runner ends, nothing of the job is left running in its slot, and nothing in the slot's folders or its `/tmp` carries over to the next job.
 - **Not defended:** kernel or OS privilege-escalation exploits, what a job can reach on your network, and one slot's job against another slot's on the same machine. Slots get the machine's network as it is. Since every slot runs as one account, a job can signal another slot's processes, and may reach its files. That's accepted because every slot on a node serves the same operator.
 - **Cleaned when every slot is idle:** the service account's home, its crontab, `at` jobs and linger, and any process it still has outside a slot. Until then, what a job leaves in those can reach a later job on any slot.
 - **The exposure check** runs once for the machine, as the service account, before its slots get runners. If the account could change something in the OS folders, such as a folder in `/usr` or `/opt` that it can write, every slot closes and the node shows Degraded, "Slot can see files outside its own", naming the path. Fix its permissions or move it.
 - **Jobs a slot can't run:**
-  - anything that needs Docker or another container engine: a job's `container:`, service containers, `docker build`, and builds such as cibuildwheel's manylinux images;
+  - anything that needs Docker or another container engine, unless you turn on [containers](#containers): a job's `container:`, service containers, `docker build`, and builds such as cibuildwheel's manylinux images;
   - anything that needs a signed-in desktop session.
-- **No caches are kept on purpose.** A slot's folders are emptied after every job, and the service account's home whenever every slot is idle. A cache in the home can reach later jobs until then, but don't count on it. Use GitHub's `actions/cache` instead.
+- **Nothing else outlives a job, unless you turn the cache on.** A slot's folders are emptied after every job, and the service account's home whenever every slot is idle. A cache in the home can reach later jobs until then, but don't count on it. Use GitHub's `actions/cache`, or turn on [the node's cache](#the-cache).
 - Silkpool's runners never serve public repositories.
 
 **Emergency stop** stops the node's running jobs. GitHub marks each one failed, and the node stays Paused indefinitely until you resume it. [Everyday use](everyday-use.md#emergency-stop) gives it in the CLI and the dashboard.
+
+## The cache
+
+The cache is a folder that outlives jobs, for builds that need a warm disk to be fast. It's off until you turn it on:
+
+```sh
+silkpool cache on                               # with a 50 GB cap
+silkpool cache on --cap 100GB
+silkpool cache on --folder /var/cache/silkpool
+silkpool cache                                  # its cap, its size, and where it is
+silkpool cache empty
+silkpool cache off
+```
+
+The node's page on the dashboard has the same controls, except the folder.
+
+- **Jobs find it as `$SILKPOOL_CACHE`.** Point build caches there, such as `CARGO_TARGET_DIR`, `UV_CACHE_DIR` or npm's cache. `$RUNNER_TOOL_CACHE` is in it too, so the `setup-*` actions keep what they download.
+- **One folder for each repository or runner group the node serves.** Every slot serving it shares the folder, and may write to it at the same moment as another slot. Use tools that lock what they share, as cargo, uv and npm do, or give each job's entries names of their own.
+- **Another target's jobs never see it.** When the node stops serving a target, its folder is deleted before any other target's next job, which waits until no slot is running a job.
+- **What it trusts:** any job of the target, from any branch or pull request, can change what later jobs of that target read. That's more than `actions/cache` allows, which keeps a pull request's cache from its base branch. Silkpool's runners only serve private repositories, so anyone who can start a job can already push code.
+- **What it costs:** up to its cap in disk. Past the cap, whole top-level entries of the folder go, least recently used first, once no slot is running a job. Between those moments it can grow past the cap. Its size is measured then too, and shown in `silkpool status` and on the node's page.
+- **Where it lives:** `/var/lib/silkpool/cache`, unless you name a folder with `--folder`, such as a disk mounted at `/var/cache/silkpool`. Silkpool makes that folder, so it mustn't be there yet, and it can't be in `/var/lib/silkpool` or `/var/log/silkpool`. It must be in `/var` or `/opt`, where a slot's sandbox can reach it, below folders only root can change.
+- **If its disk goes missing,** no slot gets a runner until it's back, since what's on it may be another target's. The node's page and `silkpool cache` say so.
+- **Emptying it** with `silkpool cache empty` or the dashboard deletes everything in it once no slot is running a job. **Turning it off** deletes the folder then, and so does removing the node. Emergency stop leaves it alone.
+
+## Containers
+
+A job's `container:`, its service containers and `docker build` need a container engine, which a slot doesn't have until you turn containers on. They need [the cache](#the-cache) on, since it keeps their images. First install Podman and a `docker` command from your distribution:
+
+```sh
+sudo apt-get install podman podman-docker     # Ubuntu and Debian
+sudo dnf install podman podman-docker         # Fedora
+```
+
+Docker's own CLI works in place of `podman-docker`, if it's installed already. Then:
+
+```sh
+silkpool containers on
+silkpool containers                           # whether they're on
+silkpool containers off
+```
+
+The node's page on the dashboard has the same switch, under Cache.
+
+- **How it works:** each runner gets an engine of its own: rootless Podman, running as Silkpool's service account in a systemd unit beside the runner's. Jobs reach it through `DOCKER_HOST`, so `docker` and the runner's container steps work as on GitHub's runners. `docker build` uses Docker's classic builder, so BuildKit, `docker buildx` and actions that need them don't work. Short image names, such as `ubuntu:22.04`, are Docker Hub's, as with Docker.
+- **What's kept:** the images an engine pulls or builds, in the target's folder of the cache. Every slot serving the target shares them, and they count toward the cache's cap: past it, they're evicted whole. Containers, volumes and networks go with the slot's reset. Any job of the target can change an image that a later job of the target runs, as with the rest of the cache.
+- **Defended:** an engine sees the files its runner sees: not your files, the agent, the Hub or another target's cache folder. Every process of a job's containers runs in the engine's unit, in `silkpool.slice`, so the budget bounds them, and the slot's reset kills them with the engine, leaving no container, process, mount or network. Emergency stop's reset does the same.
+- **What it loosens:** rootless containers can't run under five of the runner's sandbox settings, so the engine's unit runs without them: `NoNewPrivileges`, since `newuidmap` and `newgidmap` are set-user-ID; `RestrictSUIDSGID`, since images hold set-user-ID files; and `ProtectKernelTunables`, `ProtectKernelLogs` and `ProtectHostname`, whose masks over `/proc` keep a container from mounting a `/proc` of its own. It also gets `/dev/net/tun`. The runner's unit, where a job's own steps run, keeps them all. A container runs in a user namespace where your machine's root isn't mapped, so its set-user-ID programs give a container nothing. As with a slot, nothing defends against a kernel exploit, and user namespaces give a job more of the kernel to try one on.
+- **Subordinate IDs:** while containers are on, Silkpool gives the service account 65,536 subordinate UIDs and GIDs in `/etc/subuid` and `/etc/subgid`, after every other account's, unless it has some already. A container's users run as them. Turning containers off takes them away, and deletes the images, once no slot is running a job.
+- **Networks:** a container reaches your network as its job does. A port a job publishes, such as a service container's `ports:`, is open on the machine's addresses while the job runs, as with Docker.
+- **What doesn't work:** a container's own memory and CPU limits, such as `--memory` or `--cpus`, since the engine runs without cgroups of its own: the node's budget bounds them together. And a cache on a disk that's itself an overlay, as inside a container: images are kept with overlayfs, which needs a disk such as ext4, XFS or Btrfs.
+- **If something's missing,** such as Podman, `newuidmap` or a `docker` command, no slot gets a runner, and the node shows Degraded, naming what to install. Install it, or turn containers off.
 
 ## The machine's resources
 

@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/meschoening/silkpool/internal/github"
 )
 
 // The label rules of ADR 0003 and "Define the registration scope model
@@ -45,6 +47,9 @@ func CheckLabel(label, poolLabel string) error {
 	}
 	if label == poolLabel {
 		return refuse("pool-label", "the label %s is the pool label, which every runner has already", label)
+	}
+	if label == github.DesktopLabel(poolLabel) {
+		return refuse("desktop-label", "the label %s is the desktop label, which only a node's desktop runners carry", label)
 	}
 	return nil
 }

@@ -1,11 +1,14 @@
-{{/* The notices, from a Node: grey, never states, and amber only for a slot's exposure. One about something that happened shows Dismiss; one about a condition says when it clears instead. */}}
+{{/* The notices, from a Node: grey, never states, and amber only for a slot's exposure. One about something that happened shows Dismiss; one about a condition says when it clears instead, and one that asks, a desktop job's approval, shows Approve and Deny under that. */}}
 {{define "notices"}}{{with .Notices}}<div class="notes" data-key="notices">
 {{- range .}}
 <div class="note{{if .Amber}} is-amber{{end}}" data-key="n{{.ID}}">
 <p>{{.Text}}</p>
 {{- if .Clears}}
 <p class="meta">{{.Clears}}</p>
-{{- else}}
+{{- end}}
+{{- if .Ask}}
+<form class="btns" method="post" action="{{$.Post}}/answer"><input type="hidden" name="notice" value="{{.ID}}"><button class="btn is-sm is-primary" name="approve" value="1"{{if $.Locked}} disabled{{end}}>Approve</button><button class="btn is-sm" name="approve" value="0"{{if $.Locked}} disabled{{end}}>Deny</button></form>
+{{- else if not .Clears}}
 <form class="btns" method="post" action="{{$.Post}}/dismiss">{{with .Link}}<a class="lnk is-ink" href="{{.}}" target="_blank" rel="noreferrer">View run ↗</a>{{end}}<input type="hidden" name="notice" value="{{.ID}}"><button class="lnk is-ink"{{if $.Locked}} disabled{{end}}>Dismiss</button></form>
 {{- end}}
 </div>

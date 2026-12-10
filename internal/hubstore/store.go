@@ -143,6 +143,18 @@ func (a *applying) apply(e Event) error {
 		if i := slices.IndexFunc(a.hub.Pool.Nodes, func(n pool.Node) bool { return n.ID == e.Node }); i >= 0 && !a.hub.Pool.Nodes[i].Connected {
 			a.records(registration.Disconnected{Node: e.Node})
 		}
+	case pool.SignIn:
+		a.pool(e)
+		// An organization's connection added before the operator signed
+		// in starts with their login.
+		for i, c := range a.hub.Connections {
+			if c.Authorized == nil && c.Kind == Organization && e.Login != "" {
+				c.Authorized = []string{e.Login}
+				a.hub.Connections = slices.Clone(a.hub.Connections)
+				a.hub.Connections[i] = c
+				a.authorize(c)
+			}
+		}
 	case pool.Event:
 		a.pool(e)
 	case registration.Started:
@@ -185,14 +197,40 @@ func (a *applying) apply(e Event) error {
 		}
 	case PutConnection:
 		match := func(c Connection) bool { return c.Account == e.Connection.Account }
-		if !slices.ContainsFunc(a.hub.Connections, match) {
-			a.keep(pool.Entry{At: a.now, Origin: e.Origin, What: pool.GitHubConnectionAdded{Account: e.Connection.Account}})
+		c := e.Connection
+		if i := slices.IndexFunc(a.hub.Connections, match); i < 0 {
+			a.keep(pool.Entry{At: a.now, Origin: e.Origin, What: pool.GitHubConnectionAdded{Account: c.Account}})
+			if c.Authorized == nil {
+				login := e.Origin.Login
+				if login == "" {
+					login = personalLogin(a.hub.Connections)
+				}
+				c.Authorized = defaultAuthorized(c, login)
+			}
+		} else if c.Authorized == nil {
+			c.Authorized = a.hub.Connections[i].Authorized
 		}
-		a.hub.Connections = put(a.hub.Connections, e.Connection, match)
+		a.hub.Connections = put(a.hub.Connections, c, match)
+		a.authorize(c)
+	case SetAuthorized:
+		i := slices.IndexFunc(a.hub.Connections, func(c Connection) bool { return c.Account == e.Account })
+		if i < 0 {
+			a.effects = append(a.effects, pool.ChangeRefused{Reason: UnknownConnection{Account: e.Account}})
+			return nil
+		}
+		c := a.hub.Connections[i]
+		if slices.Equal(c.Authorized, e.Logins) {
+			return nil
+		}
+		a.keep(pool.Entry{At: a.now, Origin: e.Origin, What: pool.AuthorizedUsersSet{Account: c.Account, From: c.Authorized, Logins: slices.Clone(e.Logins)}})
+		c.Authorized = slices.Clone(e.Logins)
+		a.hub.Connections = slices.Clone(a.hub.Connections)
+		a.hub.Connections[i] = c
+		a.authorize(c)
 	case PutTarget:
 		added := !slices.ContainsFunc(a.hub.Targets, func(t Target) bool { return t.Key == e.Target.Key })
 		a.hub.Targets = put(a.hub.Targets, e.Target, func(t Target) bool { return t.Key == e.Target.Key })
-		a.pool(pool.AddTarget{Target: e.Target.Key, Scope: e.Target.Scope(), Origin: e.Origin})
+		a.pool(pool.AddTarget{Target: e.Target.Key, Scope: e.Target.Scope(), Origin: e.Origin, Authorized: a.authorizedOf(e.Target.Connection)})
 		if added {
 			a.versions(runnerapp.Added{Target: e.Target.Key})
 		}
@@ -222,6 +260,57 @@ func (a *applying) apply(e Event) error {
 	return nil
 }
 
+// defaultAuthorized is the list of authorized users a new connection c
+// starts with: its owner, the account's login for a personal account,
+// and for an organization, login, the operator's, or none while it's
+// unknown.
+func defaultAuthorized(c Connection, login string) []string {
+	switch {
+	case c.Kind == Personal:
+		return []string{c.Account}
+	case login != "":
+		return []string{login}
+	}
+	return nil
+}
+
+// personalLogin is the operator's login as the Hub's connections know
+// it: a personal connection's account, which is always the operator's
+// own, or empty if there's none.
+func personalLogin(connections []Connection) string {
+	for _, c := range connections {
+		if c.Kind == Personal {
+			return c.Account
+		}
+	}
+	return ""
+}
+
+// authorizedOf returns the list of authorized users of the connection to
+// account, or nil.
+func (a *applying) authorizedOf(account string) []string {
+	for _, c := range a.hub.Connections {
+		if c.Account == account {
+			return c.Authorized
+		}
+	}
+	return nil
+}
+
+// authorize sends c's list of authorized users to the pool, for every
+// target of c's, if it has any.
+func (a *applying) authorize(c Connection) {
+	var targets []string
+	for _, t := range a.hub.Targets {
+		if t.Connection == c.Account {
+			targets = append(targets, t.Key)
+		}
+	}
+	if len(targets) > 0 {
+		a.pool(pool.Authorize{Targets: targets, Logins: c.Authorized})
+	}
+}
+
 // setDefault makes key the target new nodes get, in the settings and the
 // pool.
 func (a *applying) setDefault(key string) {
@@ -234,7 +323,7 @@ func (a *applying) setDefault(key string) {
 func (a *applying) users(key string) []string {
 	var names []string
 	for _, n := range a.hub.Pool.Nodes {
-		if n.Target == key && n.Removed.IsZero() {
+		if n.Uses(key) && n.Removed.IsZero() {
 			names = append(names, n.Name)
 		}
 	}

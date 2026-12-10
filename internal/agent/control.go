@@ -87,6 +87,10 @@ func (c controlled) Dismiss(ctx context.Context, d node.Dismiss) (node.Reply, er
 	return c.a.Do(ctx, d)
 }
 
+func (c controlled) Answer(ctx context.Context, an node.Answer) (node.Reply, error) {
+	return c.a.Do(ctx, an)
+}
+
 func (c controlled) Remove(ctx context.Context, r node.Remove) (node.Reply, error) {
 	return c.a.Do(ctx, r)
 }

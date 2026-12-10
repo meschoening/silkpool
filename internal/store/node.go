@@ -17,10 +17,15 @@ type Node struct {
 	Availability  Availability `json:"availability"`
 	Machine       Machine      `json:"machine,omitzero"`
 	InForce       Budget       `json:"in_force,omitzero"`
+	Cache         Cache        `json:"cache,omitzero"`
+	Console       string       `json:"console,omitempty"`
 	Slots         []Slot       `json:"slots,omitempty"`
 	Target        string       `json:"target,omitempty"`
 	Scope         Scope        `json:"scope,omitzero"`
+	SlotTargets   []SlotTarget `json:"slot_targets,omitempty"`
 	RunnerApp     RunnerApp    `json:"runner_app,omitzero"`
+	Authorized    []string     `json:"authorized,omitempty"`
+	Unlisted      bool         `json:"unlisted,omitempty"`
 	Installed     string       `json:"installed,omitempty"`
 	Discarded     bool         `json:"discarded,omitempty"`
 	Update        Update       `json:"update,omitzero"`
@@ -41,6 +46,8 @@ type Availability struct {
 	AutoResume AutoResume `json:"auto_resume"`
 	SlotLimit  int        `json:"slot_limit"`
 	Budget     Budget     `json:"budget,omitzero"`
+	Cache      CacheSet   `json:"cache,omitzero"`
+	Desktop    Desktop    `json:"desktop,omitzero"`
 	Revision   int64      `json:"revision"`
 	ResumeAt   string     `json:"resume_at,omitempty"`
 }
@@ -52,12 +59,43 @@ type Budget struct {
 	CPUs   int   `json:"cpus,omitempty"`
 }
 
-// Machine is a node.Machine's stored form: RAM in bytes, and the logical
-// CPU count.
+// CacheSet is an availability.Cache's stored form: whether it's on, its
+// cap in bytes, the folder the operator named for it, if any, and
+// whether its containers are on (#380).
+type CacheSet struct {
+	On         bool   `json:"on,omitempty"`
+	Cap        int64  `json:"cap,omitempty"`
+	Folder     string `json:"folder,omitempty"`
+	Containers bool   `json:"containers,omitempty"`
+}
+
+// Desktop is an availability.Desktop's stored form: whether desktop
+// jobs are on, the account they run as, and whether they run without
+// asking (ADR 0022).
+type Desktop struct {
+	On      bool   `json:"on,omitempty"`
+	Account string `json:"account,omitempty"`
+	Auto    bool   `json:"auto,omitempty"`
+}
+
+// Cache is a node.Cache's stored form: the empties asked for and carried
+// out, and the size in bytes when it was last measured.
+type Cache struct {
+	Empties  int64  `json:"empties,omitempty"`
+	Emptied  int64  `json:"emptied,omitempty"`
+	Size     int64  `json:"size,omitempty"`
+	Measured string `json:"measured,omitempty"`
+	Error    string `json:"error,omitempty"`
+}
+
+// Machine is a node.Machine's stored form: RAM in bytes, the logical
+// CPU count, whether it's a Mac, and the OS's version.
 type Machine struct {
-	RAM   int64 `json:"ram,omitempty"`
-	CPUs  int   `json:"cpus,omitempty"`
-	MacOS bool  `json:"macos,omitempty"`
+	RAM       int64  `json:"ram,omitempty"`
+	CPUs      int    `json:"cpus,omitempty"`
+	MacOS     bool   `json:"macos,omitempty"`
+	Linux     bool   `json:"linux,omitempty"`
+	OSVersion string `json:"os_version,omitempty"`
 }
 
 // AutoResume is an availability.AutoResume's stored form: its time of
@@ -77,6 +115,7 @@ type Slot struct {
 	Failure         Failure `json:"failure,omitzero"`
 	RunnerlessSince string  `json:"runnerless_since,omitempty"`
 	Degraded        bool    `json:"degraded,omitempty"`
+	Desktop         string  `json:"desktop,omitempty"`
 	Ended           Job     `json:"ended,omitzero"`
 }
 
@@ -91,6 +130,11 @@ type Runner struct {
 	Result         string `json:"result,omitempty"`
 	WorkerUp       bool   `json:"worker_up,omitempty"`
 	Version        string `json:"version,omitempty"`
+	Containers     bool   `json:"containers,omitempty"`
+	Desktop        string `json:"desktop,omitempty"`
+	Approval       string `json:"approval,omitempty"`
+	ApprovalDue    string `json:"approval_due,omitempty"`
+	Hooked         bool   `json:"hooked,omitempty"`
 	Retirement     string `json:"retirement,omitempty"`
 	RetireAttempts int    `json:"retire_attempts,omitempty"`
 	RetireAt       string `json:"retire_at,omitempty"`
@@ -151,6 +195,32 @@ type Scope struct {
 	Repo  string `json:"repo,omitempty"`
 }
 
+// SlotTarget is a node.SlotTarget's stored form, its slots by number.
+type SlotTarget struct {
+	Slots  []int  `json:"slots"`
+	Target string `json:"target"`
+	Scope  Scope  `json:"scope,omitzero"`
+}
+
+// FromSlotTargets returns ts' stored form, or nil for none.
+func FromSlotTargets(ts []node.SlotTarget) []SlotTarget {
+	var out []SlotTarget
+	for _, t := range ts {
+		out = append(out, SlotTarget{Slots: t.Slots.Numbers(), Target: t.Target, Scope: Scope(t.Scope)})
+	}
+	return out
+}
+
+// ToSlotTargets returns the node.SlotTargets ts store, or nil for none.
+// A slot number outside the slot limit's range is left out.
+func ToSlotTargets(ts []SlotTarget) []node.SlotTarget {
+	var out []node.SlotTarget
+	for _, t := range ts {
+		out = append(out, node.SlotTarget{Slots: node.SlotsOf(t.Slots...), Target: t.Target, Scope: node.Scope(t.Scope)})
+	}
+	return out
+}
+
 // Job is a node.Job's stored form. Its result is GitHub's own word.
 type Job struct {
 	Name    string `json:"name"`
@@ -165,6 +235,14 @@ type Job struct {
 	// memory budget in force then, if there was one.
 	OutOfMemory  bool  `json:"out_of_memory,omitempty"`
 	MemoryBudget int64 `json:"memory_budget,omitempty"`
+	// Refused is the job-started hook's refusal of the job (ADR 0021):
+	// the people it named who aren't authorized users, which may be none.
+	Refused *Refusal `json:"refused,omitempty"`
+}
+
+// Refusal is a node.Refusal's stored form.
+type Refusal struct {
+	Unlisted []string `json:"unlisted"`
 }
 
 // Run is a node.Run's stored form.
@@ -227,9 +305,16 @@ type Happening struct {
 	Why   string `json:"why,omitempty"`
 	// A raised notice's.
 	Notice *Notice `json:"notice,omitempty"`
-	// A version refusal's.
+	// A version refusal's, and a desktop job's answer's runner.
 	Runner  string `json:"runner,omitempty"`
 	Version string `json:"version,omitempty"`
+	// A desktop job's answer's: the job's name, whether it was approved,
+	// and whether automatically or for want of an answer. Its origin is
+	// an operator's answer's.
+	JobName  string `json:"job_name,omitempty"`
+	Approved bool   `json:"approved,omitempty"`
+	Auto     bool   `json:"auto,omitempty"`
+	TimedOut bool   `json:"timed_out,omitempty"`
 }
 
 // Event is an availability.Event's stored form: its kind, and the fields
@@ -243,6 +328,14 @@ type Event struct {
 	// it alone.
 	Memory *int64 `json:"memory,omitempty"`
 	CPUs   *int   `json:"cpus,omitempty"`
+	// A cache's cap, in bytes, and its folder.
+	Cap    int64  `json:"cap,omitempty"`
+	Folder string `json:"folder,omitempty"`
+	// Whether containers, desktop jobs or running them without asking
+	// are turned on or off (#380, ADR 0022).
+	On bool `json:"on,omitempty"`
+	// The account desktop jobs run as (ADR 0022).
+	Account string `json:"account,omitempty"`
 }
 
 // The kinds of happening and of availability event.
@@ -253,6 +346,7 @@ const (
 	degradedEnded        = "degraded-ended"
 	noticeRaised         = "notice-raised"
 	runnerVersionRefused = "runner-version-refused"
+	desktopJobAnswered   = "desktop-job-answered"
 
 	pause             = "pause"
 	pauseIndefinitely = "pause-indefinitely"
@@ -262,6 +356,12 @@ const (
 	turnOffAutoResume = "turn-off-auto-resume"
 	setSlotLimit      = "set-slot-limit"
 	setBudget         = "set-budget"
+	setCache          = "set-cache"
+	turnOffCache      = "turn-off-cache"
+	emptyCache        = "empty-cache"
+	setContainers     = "set-containers"
+	setDesktop        = "set-desktop"
+	setDesktopAuto    = "set-desktop-auto"
 )
 
 // FromNode returns n's stored form.
@@ -272,9 +372,14 @@ func FromNode(n node.Node) (Node, error) {
 		Availability: e.availability(n.Availability),
 		Machine:      Machine(n.Machine),
 		InForce:      Budget(n.InForce),
+		Cache:        Cache{Empties: n.Cache.Empties, Emptied: n.Cache.Emptied, Size: n.Cache.Size, Measured: Stamp(n.Cache.Measured), Error: n.Cache.Error},
+		Console:      n.Console,
 		Target:       n.Target,
 		Scope:        Scope(n.Scope),
+		SlotTargets:  FromSlotTargets(n.SlotTargets),
 		RunnerApp:    RunnerApp(n.RunnerApp),
+		Authorized:   n.Authorized,
+		Unlisted:     n.Unlisted,
 		Installed:    n.Installed,
 		Discarded:    n.Discarded,
 		Update: Update{
@@ -316,9 +421,14 @@ func (s Node) ToNode() (node.Node, error) {
 		Availability: d.availability(s.Availability),
 		Machine:      node.Machine(s.Machine),
 		InForce:      availability.Budget(s.InForce),
+		Cache:        node.Cache{Empties: s.Cache.Empties, Emptied: s.Cache.Emptied, Size: s.Cache.Size, Measured: d.time(s.Cache.Measured), Error: s.Cache.Error},
+		Console:      s.Console,
 		Target:       s.Target,
 		Scope:        node.Scope(s.Scope),
+		SlotTargets:  ToSlotTargets(s.SlotTargets),
 		RunnerApp:    node.RunnerApp(s.RunnerApp),
+		Authorized:   s.Authorized,
+		Unlisted:     s.Unlisted,
 		Installed:    s.Installed,
 		Discarded:    s.Discarded,
 		Update: node.Update{
@@ -443,6 +553,8 @@ func (e *encoder) availability(a availability.Node) Availability {
 		AutoResume: e.autoResume(a.AutoResume),
 		SlotLimit:  a.SlotLimit,
 		Budget:     Budget(a.Budget),
+		Cache:      CacheSet(a.Cache),
+		Desktop:    Desktop(a.Desktop),
 		Revision:   a.Revision,
 		ResumeAt:   Stamp(a.ResumeAt),
 	}
@@ -482,6 +594,11 @@ func (e *encoder) slot(s node.Slot) Slot {
 			Result:         string(r.Result),
 			WorkerUp:       r.WorkerUp,
 			Version:        r.Version,
+			Containers:     r.Containers,
+			Desktop:        r.Desktop,
+			Approval:       code(e, approvals, r.Approval),
+			ApprovalDue:    Stamp(r.ApprovalDue),
+			Hooked:         r.Hooked,
 			Retirement:     code(e, retirements, r.Retirement),
 			RetireAttempts: r.RetireAttempts,
 			RetireAt:       Stamp(r.RetireAt),
@@ -498,6 +615,7 @@ func (e *encoder) slot(s node.Slot) Slot {
 		},
 		RunnerlessSince: Stamp(s.RunnerlessSince),
 		Degraded:        s.Degraded,
+		Desktop:         s.Desktop,
 		Ended:           e.job(s.Ended),
 	}
 }
@@ -511,7 +629,7 @@ func (e *encoder) job(j node.Job) Job {
 		Name: j.Name, Slot: j.Slot, Runner: j.Runner,
 		Started: Stamp(j.Started), Ended: Stamp(j.Ended),
 		Outcome: code(e, outcomes, j.Outcome), Result: string(j.Result), Run: Run(j.Run),
-		OutOfMemory: j.OutOfMemory, MemoryBudget: j.MemoryBudget,
+		OutOfMemory: j.OutOfMemory, MemoryBudget: j.MemoryBudget, Refused: (*Refusal)(j.Refused),
 	}
 }
 
@@ -548,6 +666,13 @@ func (e *encoder) happening(h node.Happening) Happening {
 		return Happening{Kind: noticeRaised, Notice: &n}
 	case node.RunnerVersionRefused:
 		return Happening{Kind: runnerVersionRefused, Slot: h.Slot, Runner: h.Runner, Version: h.Version}
+	case node.DesktopJobAnswered:
+		s := Happening{Kind: desktopJobAnswered, Slot: h.Slot, Runner: h.Runner, JobName: h.Job, Approved: h.Approved, Auto: h.Auto, TimedOut: h.TimedOut}
+		if h.Origin != (node.Origin{}) {
+			o := e.origin(h.Origin)
+			s.Origin = &o
+		}
+		return s
 	}
 	e.fail(fmt.Errorf("%T has no stored form", h))
 	return Happening{}
@@ -570,6 +695,18 @@ func (e *encoder) event(ev availability.Event) *Event {
 		return &Event{Kind: turnOffAutoResume}
 	case availability.SetSlotLimit:
 		return &Event{Kind: setSlotLimit, Base: ev.Base, SlotLimit: ev.To}
+	case availability.SetCache:
+		return &Event{Kind: setCache, Base: ev.Base, Cap: ev.Cap, Folder: ev.Folder}
+	case availability.TurnOffCache:
+		return &Event{Kind: turnOffCache}
+	case availability.EmptyCache:
+		return &Event{Kind: emptyCache}
+	case availability.SetContainers:
+		return &Event{Kind: setContainers, Base: ev.Base, On: ev.On}
+	case availability.SetDesktop:
+		return &Event{Kind: setDesktop, Base: ev.Base, On: ev.On, Account: ev.Account}
+	case availability.SetDesktopAuto:
+		return &Event{Kind: setDesktopAuto, Base: ev.Base, On: ev.On}
 	case availability.SetBudget:
 		s := &Event{Kind: setBudget, Base: ev.Base}
 		if ev.SetMemory {
@@ -611,6 +748,8 @@ func (d *decoder) availability(s Availability) availability.Node {
 		AutoResume: d.autoResume(s.AutoResume),
 		SlotLimit:  s.SlotLimit,
 		Budget:     availability.Budget(s.Budget),
+		Cache:      availability.Cache(s.Cache),
+		Desktop:    availability.Desktop(s.Desktop),
 		Revision:   s.Revision,
 		ResumeAt:   d.time(s.ResumeAt),
 	}
@@ -662,6 +801,11 @@ func (d *decoder) slot(s Slot) node.Slot {
 			Result:         node.Result(r.Result),
 			WorkerUp:       r.WorkerUp,
 			Version:        r.Version,
+			Containers:     r.Containers,
+			Desktop:        r.Desktop,
+			Approval:       value(d, approvals, r.Approval),
+			ApprovalDue:    d.time(r.ApprovalDue),
+			Hooked:         r.Hooked,
 			Retirement:     value(d, retirements, r.Retirement),
 			RetireAttempts: r.RetireAttempts,
 			RetireAt:       d.time(r.RetireAt),
@@ -678,6 +822,7 @@ func (d *decoder) slot(s Slot) node.Slot {
 		},
 		RunnerlessSince: d.time(s.RunnerlessSince),
 		Degraded:        s.Degraded,
+		Desktop:         s.Desktop,
 		Ended:           d.job(s.Ended),
 	}
 }
@@ -691,7 +836,7 @@ func (d *decoder) job(s Job) node.Job {
 		Name: s.Name, Slot: s.Slot, Runner: s.Runner,
 		Started: d.time(s.Started), Ended: d.time(s.Ended),
 		Outcome: value(d, outcomes, s.Outcome), Result: node.Result(s.Result), Run: node.Run(s.Run),
-		OutOfMemory: s.OutOfMemory, MemoryBudget: s.MemoryBudget,
+		OutOfMemory: s.OutOfMemory, MemoryBudget: s.MemoryBudget, Refused: (*node.Refusal)(s.Refused),
 	}
 }
 
@@ -735,6 +880,12 @@ func (d *decoder) happening(s Happening) node.Happening {
 		return node.NoticeRaised{Notice: d.notice(*s.Notice)}
 	case runnerVersionRefused:
 		return node.RunnerVersionRefused{Slot: s.Slot, Runner: s.Runner, Version: s.Version}
+	case desktopJobAnswered:
+		a := node.DesktopJobAnswered{Slot: s.Slot, Runner: s.Runner, Job: s.JobName, Approved: s.Approved, Auto: s.Auto, TimedOut: s.TimedOut}
+		if s.Origin != nil {
+			a.Origin = d.origin(*s.Origin)
+		}
+		return a
 	}
 	d.fail(fmt.Errorf("%q isn't a stored kind of outbox entry", s.Kind))
 	return nil
@@ -764,6 +915,18 @@ func (d *decoder) event(s *Event) availability.Event {
 		return availability.TurnOffAutoResume{}
 	case setSlotLimit:
 		return availability.SetSlotLimit{Base: s.Base, To: s.SlotLimit}
+	case setCache:
+		return availability.SetCache{Base: s.Base, Cap: s.Cap, Folder: s.Folder}
+	case turnOffCache:
+		return availability.TurnOffCache{}
+	case emptyCache:
+		return availability.EmptyCache{}
+	case setContainers:
+		return availability.SetContainers{Base: s.Base, On: s.On}
+	case setDesktop:
+		return availability.SetDesktop{Base: s.Base, On: s.On, Account: s.Account}
+	case setDesktopAuto:
+		return availability.SetDesktopAuto{Base: s.Base, On: s.On}
 	case setBudget:
 		e := availability.SetBudget{Base: s.Base}
 		if s.Memory != nil {

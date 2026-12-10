@@ -39,6 +39,12 @@ func RunnerLabels(pool, goos, goarch string, custom []string) ([]string, error) 
 	return labels, nil
 }
 
+// DesktopLabel is the label a node's desktop runners carry in place of
+// the pool label pool (ADR 0022): GitHub hands a job to any runner that
+// holds every label the job asks for, so an extra label beside the pool
+// label would let every ordinary job land on a desktop runner too.
+func DesktopLabel(pool string) string { return pool + "-desktop" }
+
 // repoRunnerGroup is the runner group every repository-level JIT runner
 // must name: GitHub refuses the request without it (422), and answers
 // any other ID with 404.

@@ -122,6 +122,9 @@ func (u Uninstall) Do() error {
 	if err := m.DeleteApps(l.AppsKey); err != nil {
 		return fmt.Errorf("deleting the Apps entry: %w", err)
 	}
+	if err := u.removeCache(); err != nil {
+		return err
+	}
 	if err := m.RemoveAll(l.Root); err != nil {
 		return fmt.Errorf("deleting %s: %w", l.Root, err)
 	}
@@ -129,6 +132,57 @@ func (u Uninstall) Do() error {
 		return err
 	}
 	u.logf("Silkpool is uninstalled.")
+	return nil
+}
+
+// removeCache deletes the folder the agent made for the node's cache,
+// as its record in the agent's state names it, if it's outside the
+// agent's folder, as on another drive the operator named (#381). One in
+// the agent's folder goes with it, and so does the record.
+func (u Uninstall) removeCache() error {
+	b, err := os.ReadFile(u.Layout.CacheRecord())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading the record of the cache's folder: %w", err)
+	}
+	// The record holds the folder's path exactly, on a line of its own,
+	// and its identity as the agent made it, and, while the agent was
+	// making it, the name it made it under, which a later line holds.
+	lines := append(strings.SplitN(strings.TrimSuffix(string(b), "\n"), "\n", 3), "", "")
+	root, id, making := lines[0], lines[1], strings.TrimPrefix(lines[2], "undo ")
+	// The folder the agent made beside the root, under a name of its own,
+	// is empty: it goes only while it's that folder, checked and deleted
+	// through one handle.
+	if making != "" && !winexposure.Under(filepath.Clean(making), filepath.Clean(u.Layout.Root)) {
+		switch err := u.Machine.RemoveFolderIf(making, id); {
+		case errors.Is(err, winexposure.ErrLeft):
+			u.logf("Left %s: it isn't the empty folder Silkpool made for the node's cache.", making)
+		case err != nil:
+			// Worth trying again, as when a program holds it open: the
+			// agent's state, with the record of it, stays until then.
+			return fmt.Errorf("deleting the folder Silkpool made for the cache, %s: %w", making, err)
+		}
+	}
+	// The root goes if it's the folder the agent made.
+	for _, path := range []string{root} {
+		if path == "" || winexposure.Under(filepath.Clean(path), filepath.Clean(u.Layout.Root)) {
+			continue
+		}
+		now, err := u.Machine.FolderID(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil || now != id {
+			u.logf("Left %s: it isn't the folder Silkpool made for the node's cache.", path)
+			continue
+		}
+		if err := u.Machine.RemoveAll(path); err != nil {
+			return fmt.Errorf("deleting the cache's folder %s: %w", path, err)
+		}
+		u.logf("Deleted the cache's folder %s.", path)
+	}
 	return nil
 }
 

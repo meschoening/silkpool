@@ -149,7 +149,7 @@ func machine() wire.Machine {
 // its logical CPU count. A machine whose RAM can't be read is one of
 // unknown size, which the node holds to no budget.
 func resources() node.Machine {
-	m := node.Machine{CPUs: runtime.NumCPU()}
+	m := node.Machine{CPUs: runtime.NumCPU(), Linux: true}
 	var info unix.Sysinfo_t
 	if err := unix.Sysinfo(&info); err == nil {
 		m.RAM = int64(info.Totalram) * int64(info.Unit)

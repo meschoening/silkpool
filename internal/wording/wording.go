@@ -374,6 +374,9 @@ func (v View) row(s node.Slot, wanted bool) Row {
 			row.Main = r.Job
 			row.Right = Duration(v.Clock.Now.Sub(r.JobSince))
 			subs := []string{v.repo()}
+			if r.Approval == node.Waiting {
+				subs = append(subs, "waits for your approval")
+			}
 			if closing || r.Retirement == node.ClosingAfterJob && !wanted && n.Availability.Intent == availability.OnDuty {
 				subs = append(subs, "slot closes after this job")
 			}
@@ -386,6 +389,8 @@ func (v View) row(s node.Slot, wanted bool) Row {
 		case r.Retirement != node.NotRetiring:
 			row.Main = "Retiring the idle runner…"
 			row.Sub = v.refused(r)
+		case r.Listening && r.Desktop != "":
+			row.Main = "Listening for a desktop job, as " + r.Desktop
 		case r.Listening:
 			row.Main = "Listening for a job"
 		default:
@@ -441,6 +446,10 @@ type NoticeText struct {
 	Amber  bool
 	// Link is the interrupted job's run, if the node knows it.
 	Link string
+	// Ask reports a notice that asks a question, a desktop job's
+	// approval, which is answered with Approve or Deny rather than
+	// dismissed (ADR 0022).
+	Ask bool
 }
 
 // Notices are the node's notices in words, oldest first.
@@ -466,6 +475,10 @@ func (v View) Notices() []NoticeText {
 			t.Text = Sentence(fmt.Sprintf("Slot %d can see files outside its own: %s", x.Slot, strings.TrimSuffix(x.Detail, ".")))
 			t.Clears = "Clears when the slot's exposure check passes, or when the slot is wanted again and shows the hit itself."
 			t.Amber = true
+		case node.NoticeDesktopJob:
+			t = v.question(x)
+		case node.NoticeDesktopLeftovers:
+			t = v.leftovers(x)
 		default:
 			t.Text = Sentence(x.Detail)
 		}
@@ -652,7 +665,8 @@ func (v View) intent(a availability.Node) string {
 }
 
 // Settings sums up the settings a command saw: the intent, auto-resume,
-// the slot limit and, but on a Mac, the budget.
+// the slot limit, but on a Mac the budget, the cache, and on a Mac its
+// desktop jobs.
 func (v View) Settings(a availability.Node) []string {
 	lines := []string{
 		fmt.Sprintf("%s is %s.", v.Name, v.intent(a)),
@@ -661,6 +675,10 @@ func (v View) Settings(a availability.Node) []string {
 	}
 	if !v.Node.Machine.MacOS {
 		lines = append(lines, fmt.Sprintf("The budget is %s.", BudgetHalves(a.Budget)))
+	}
+	lines = append(lines, fmt.Sprintf("The cache is %s.", CacheSetting(a.Cache)))
+	if v.Node.Machine.MacOS {
+		lines = append(lines, fmt.Sprintf("Desktop jobs are %s.", DesktopSetting(a.Desktop)))
 	}
 	return lines
 }
@@ -686,6 +704,12 @@ func (v View) Changed(before, after availability.Node) []string {
 	}
 	if before.Budget != after.Budget {
 		lines = append(lines, fmt.Sprintf("The budget is now %s.", BudgetHalves(after.Budget)))
+	}
+	if before.Cache != after.Cache {
+		lines = append(lines, fmt.Sprintf("The cache is now %s.", CacheSetting(after.Cache)))
+	}
+	if before.Desktop != after.Desktop {
+		lines = append(lines, fmt.Sprintf("Desktop jobs are now %s.", DesktopSetting(after.Desktop)))
 	}
 	if len(lines) == 0 {
 		lines = append(lines, "It was changed and changed back.")

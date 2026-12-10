@@ -51,7 +51,8 @@ type OS interface {
 	// the agent applies the reports in the order they're made. The
 	// effects are node.PrepareSlot, a Listen, node.Interrupt, node.Kill,
 	// node.ResetSlot, node.DeleteSlot, node.InstallRunnerApp,
-	// node.DeleteInstall, node.Wipe and node.ApplyBudget.
+	// node.DeleteInstall, node.Wipe, node.ApplyBudget, node.ApplyCache and
+	// node.SetAuthorized.
 	Carry(effect any, report func(node.Event))
 }
 
@@ -62,6 +63,10 @@ type OS interface {
 type Found struct {
 	Logs            []node.Event
 	Alive, Installs []string
+	// Cache reports that the machine holds a cache folder (node.Started).
+	Cache bool
+	// Console is who's signed in at the machine's console (node.Started).
+	Console string
 }
 
 // Listen is node.StartListener with the runner's JIT config, which the
@@ -93,7 +98,8 @@ type Config struct {
 	Machine wire.Machine
 	// Resources is what the node needs to know of the machine for its
 	// budget: its RAM and logical CPU count, and whether it's a Mac,
-	// which has none. The agent tells the node as it starts and enrolls.
+	// which has none. The agent tells the node as it starts and enrolls,
+	// with Machine's OSVersion, which the Hub shows on the node's page.
 	Resources node.Machine
 	// OS carries out the node's effects on the machine. Without one
 	// they're dropped.
@@ -138,8 +144,11 @@ type Agent struct {
 	store *agentstore.Store
 	c     Config
 	log   *slog.Logger
-	jobs  chan func()
-	inbox inbox
+	// console is who the OS last said is signed in at the console, which
+	// an enrollment brings the new node (node.EnrollAccepted).
+	console string
+	jobs    chan func()
+	inbox   inbox
 	// running is closed once Run has applied Started, and done once Run
 	// has returned.
 	running, done chan struct{}
@@ -193,6 +202,7 @@ func New(s *agentstore.Store, c Config) *Agent {
 	if log == nil {
 		log = slog.Default()
 	}
+	c.Resources.OSVersion = c.Machine.OSVersion
 	return &Agent{
 		store: s, c: c, log: log,
 		jobs:     make(chan func()),
@@ -234,10 +244,16 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 	}
 	a.hubSince = time.Now()
+	// The OS keeps no list of authorized users across a restart, and the
+	// runners it starts before the Hub's next settings must get the
+	// node's (ADR 0021).
+	if n := a.store.Node(); n.Enrolled {
+		a.machine(node.SetAuthorized{Owner: n.Scope.Owner, Logins: slices.Clone(n.Authorized)})
+	}
 	for _, e := range found.Logs {
 		a.apply(e)
 	}
-	a.apply(node.Started{Alive: found.Alive, Installs: found.Installs, Machine: a.c.Resources})
+	a.apply(node.Started{Alive: found.Alive, Installs: found.Installs, Machine: a.c.Resources, Cache: found.Cache, Console: found.Console})
 	close(a.running)
 	for a.err == nil {
 		select {
@@ -302,7 +318,7 @@ func (a *Agent) Apply(ctx context.Context, e agentstore.Event) ([]node.Effect, e
 	return effects, err
 }
 
-// Do applies a node.Command, node.Remove or node.Dismiss from the
+// Do applies a node.Command, node.Remove, node.Dismiss or node.Answer from the
 // machine itself, and waits for its reply. The reply to the node's own
 // remove comes once the Hub has started the removal.
 func (a *Agent) Do(ctx context.Context, e node.Event) (node.Reply, error) {
@@ -313,6 +329,8 @@ func (a *Agent) Do(ctx context.Context, e node.Event) (node.Reply, error) {
 	case node.Remove:
 		id = e.ID
 	case node.Dismiss:
+		id = e.ID
+	case node.Answer:
 		id = e.ID
 	default:
 		return node.Reply{}, fmt.Errorf("agent: %T isn't a command", e)
@@ -345,6 +363,12 @@ func (a *Agent) await(ctx context.Context, reply chan node.Reply) (node.Reply, e
 // apply applies e, then each event the agent queued for itself while
 // carrying out its effects, and returns e's effects.
 func (a *Agent) apply(e agentstore.Event) []node.Effect {
+	switch e := e.(type) {
+	case node.Started:
+		a.console = e.Console
+	case node.Console:
+		a.console = e.Account
+	}
 	effects := a.applyOne(e)
 	for len(a.queue) > 0 && a.err == nil {
 		next := a.queue[0]
@@ -452,7 +476,7 @@ func (a *Agent) carry(eff node.Effect) {
 		clear(a.checks)
 		a.machine(eff)
 	case node.PrepareSlot, node.Interrupt, node.Kill, node.ResetSlot, node.DeleteSlot,
-		node.InstallRunnerApp, node.DeleteInstall, node.ApplyBudget:
+		node.InstallRunnerApp, node.DeleteInstall, node.ApplyBudget, node.ApplyCache, node.SetAuthorized, node.AnswerDesktopJob:
 		a.machine(eff)
 	case node.WakeAt:
 		a.wake.Reset(max(time.Until(eff.At), 0))
@@ -538,9 +562,15 @@ func (a *Agent) received(conn *wire.Conn, m any) {
 	}
 	switch m := m.(type) {
 	case node.Command:
+		// Only the control channel's commands are the node's own, whatever
+		// the Hub sends (ADR 0022).
+		m.Local = false
 		a.fromHub[m.ID] = true
 		a.apply(m)
 	case node.Dismiss:
+		a.fromHub[m.ID] = true
+		a.apply(m)
+	case node.Answer:
 		a.fromHub[m.ID] = true
 		a.apply(m)
 	case node.Remove:
@@ -549,7 +579,7 @@ func (a *Agent) received(conn *wire.Conn, m any) {
 	case wire.Granted:
 		delete(a.asked, m.Slot)
 		a.jit[m.Runner] = m.JITConfig
-		a.apply(node.Granted{Slot: m.Slot, Runner: m.Runner})
+		a.apply(node.Granted{Slot: m.Slot, Runner: m.Runner, Desktop: m.Desktop})
 	case node.GrantFailed:
 		delete(a.asked, m.Slot)
 		a.apply(m)
@@ -791,7 +821,7 @@ func (a *Agent) enrollAtHub(eff node.EnrollAtHub) {
 				a.apply(node.EnrollFailed{ID: eff.ID, Reason: answer.Refused})
 			default:
 				a.apply(agentstore.Accepted{
-					EnrollAccepted: node.EnrollAccepted{ID: eff.ID, Zone: eff.Zone, Target: answer.Target, Machine: a.c.Resources},
+					EnrollAccepted: node.EnrollAccepted{ID: eff.ID, Zone: eff.Zone, Target: answer.Target, Machine: a.c.Resources, Console: a.console},
 					Node:           answer.Node,
 					Hub:            agentstore.Hub{ID: answer.Hub, URL: en.code.URL, Pin: en.code.Pin},
 				})

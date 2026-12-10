@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -117,6 +118,23 @@ type Slots struct {
 	// them.
 	clock    func() time.Time
 	cleaning func(context.Context) error
+	// console is the file whose owner is the account signed in at the
+	// console, or empty for /dev/console. Only tests set it. consoleSeen
+	// is the last owner Console named, by UID.
+	console     string
+	consoleSeen struct {
+		sync.Mutex
+		uid  int
+		name string
+	}
+	// makingCache stands in for makeCache, which needs root, making a
+	// target's data folder, or is nil for it. Only tests set it.
+	makingCache func(folder string) error
+
+	// cache is what the slots know of the node's cache (#381).
+	cache cacheState
+	// authorized is the node's list of authorized users (ADR 0021).
+	authorized authorizedList
 }
 
 // commandBound is how long each command the slots run may take: dscl,
@@ -220,15 +238,25 @@ func (s *Slots) Close() error { return nil }
 // fails if it can't. Start fails if the job doesn't load, and then
 // deletes the config file, the output file and the plist. The
 // account-wide clean waits for a Start, and a Start for the clean.
-func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.Value) error {
+func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.Value, containers bool, desktop string) error {
 	if err := checkRunner(runner); err != nil {
 		return err
 	}
 	s.use.RLock()
 	defer s.use.RUnlock()
+	if err := s.preparedAs(n, desktop); err != nil {
+		return err
+	}
+	if desktop != "" {
+		return s.startDesktop(ctx, n, runner, config, containers)
+	}
 	uid, gid, err := s.ids(ctx)
 	if err != nil {
 		return fmt.Errorf("can't find the service account: %w", err)
+	}
+	cache, err := s.cacheStart(n, containers)
+	if err != nil {
+		return err
 	}
 	root := s.RunnerRoot(n)
 	if err := ownDir(root, uid, 0o700); err != nil {
@@ -241,6 +269,15 @@ func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.V
 	if err != nil {
 		return fmt.Errorf("can't ask launchd about slot %d's job: %w", n, err)
 	}
+	return s.startAs(ctx, n, runner, config, st, uid, gid, s.Domain, func(out string) launchd.Job { return s.job(n, out, cache.folder) })
+}
+
+// startAs is Start's part once slot n's runner root and temporary folder
+// are the account uid's, whose group is gid, and st is what launchd says
+// of the slot's job in domain: it records runner, writes its config and
+// loads its job, which job makes for an output file.
+func (s *Slots) startAs(ctx context.Context, n int, runner string, config secret.Value, st launchd.Status, uid, gid int, domain string, job func(out string) launchd.Job) error {
+	root := s.RunnerRoot(n)
 	if st.Loaded {
 		return fmt.Errorf("slot %d's job is still loaded, from %s", n, st.Plist)
 	}
@@ -250,6 +287,9 @@ func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.V
 	if err := enterable(root, uid, gid); err != nil {
 		return fmt.Errorf("slot %d's runner root isn't ready: %w", n, err)
 	}
+	if err := s.writeHook(n); err != nil {
+		return err
+	}
 	if err := writeRecord(s.Folder(n)+"/"+runnerFile, runner); err != nil {
 		return fmt.Errorf("can't record runner %s in slot %d: %w", runner, n, err)
 	}
@@ -257,7 +297,7 @@ func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.V
 	if err := writeConfig(path, config, uid, gid); err != nil {
 		return fmt.Errorf("can't write the JIT config of runner %s: %w", runner, err)
 	}
-	if err := s.load(ctx, n, runner, uid, gid); err != nil {
+	if err := s.load(ctx, n, runner, uid, gid, domain, job); err != nil {
 		os.Remove(path)
 		return err
 	}
@@ -265,8 +305,9 @@ func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.V
 }
 
 // load makes slot n's job's output file for runner, which runs as uid
-// with its group gid, records it, writes the job's plist, and loads it.
-func (s *Slots) load(ctx context.Context, n int, runner string, uid, gid int) error {
+// with its group gid, records it, writes the job's plist, which job makes
+// for the output file, and loads it in domain.
+func (s *Slots) load(ctx context.Context, n int, runner string, uid, gid int, domain string, job func(out string) launchd.Job) error {
 	if err := s.jobsFolder(); err != nil {
 		return err
 	}
@@ -277,10 +318,10 @@ func (s *Slots) load(ctx context.Context, n int, runner string, uid, gid int) er
 	plist := s.plist(n)
 	err = writeRecord(s.outputRecord(n), filepath.Base(out))
 	if err == nil {
-		err = writeFile(plist, s.job(n, out).Plist(), 0o644)
+		err = writeFile(plist, job(out).Plist(), 0o644)
 	}
 	if err == nil {
-		err = s.ctl.Bootstrap(ctx, s.Domain, plist)
+		err = s.ctl.Bootstrap(ctx, domain, plist)
 	}
 	if err != nil {
 		removeFiles(plist, out, s.outputRecord(n))
@@ -302,9 +343,18 @@ func (s *Slots) jobsFolder() error {
 
 // job is slot n's launchd job, with its output to the file out: the
 // decided settings (ADR 0006), and a fixed environment, with the slot's
-// own TMPDIR.
-func (s *Slots) job(n int, out string) launchd.Job {
+// own TMPDIR and the cache's folder, cache, if there's one (#381).
+func (s *Slots) job(n int, out, cache string) launchd.Job {
 	root := s.RunnerRoot(n)
+	env := map[string]string{
+		"ACTIONS_RUNNER_RETURN_VERSION_DEPRECATED_EXIT_CODE": "1",
+		channelTimeoutVar: channelTimeout,
+		"TMPDIR":          s.TempDir(n) + "/",
+	}
+	for _, kv := range cacheEnv(cache) {
+		k, v, _ := strings.Cut(kv, "=")
+		env[k] = v
+	}
 	return launchd.Job{
 		Label:            s.JobLabel(n),
 		Program:          s.Launcher,
@@ -314,13 +364,9 @@ func (s *Slots) job(n int, out string) launchd.Job {
 		SessionType:      s.sessionType,
 		RunAtLoad:        true,
 		WorkingDirectory: root,
-		Env: map[string]string{
-			"ACTIONS_RUNNER_RETURN_VERSION_DEPRECATED_EXIT_CODE": "1",
-			channelTimeoutVar: channelTimeout,
-			"TMPDIR":          s.TempDir(n) + "/",
-		},
-		Stdout: out,
-		Stderr: out,
+		Env:              env,
+		Stdout:           out,
+		Stderr:           out,
 	}
 }
 
@@ -371,7 +417,11 @@ func (s *Slots) signal(ctx context.Context, n int, runner, sig string) error {
 	if err != nil {
 		return err
 	}
-	return s.ctl.Kill(ctx, sig, s.Domain, s.JobLabel(n))
+	domain, err := s.domainOf(n)
+	if err != nil {
+		return err
+	}
+	return s.ctl.Kill(ctx, sig, domain, s.JobLabel(n))
 }
 
 // status returns what launchd says of runner's job in slot n, or ErrGone
@@ -387,7 +437,11 @@ func (s *Slots) status(ctx context.Context, n int, runner string) (launchd.Statu
 		}
 		return launchd.Status{}, err
 	}
-	st, err := s.ctl.Print(ctx, s.Domain, s.JobLabel(n))
+	domain, err := s.domainOf(n)
+	if err != nil {
+		return launchd.Status{}, err
+	}
+	st, err := s.ctl.Print(ctx, domain, s.JobLabel(n))
 	if err != nil {
 		return st, err
 	}
@@ -442,7 +496,11 @@ func (s *Slots) Wait(ctx context.Context, n int, runner string) (Exit, error) {
 			return Exit{}, err
 		}
 		if st.Exited && st.State == "not running" {
-			if err := s.ctl.Bootout(ctx, s.Domain, s.JobLabel(n)); err != nil {
+			domain, err := s.domainOf(n)
+			if err == nil {
+				err = s.ctl.Bootout(ctx, domain, s.JobLabel(n))
+			}
+			if err != nil {
 				return Exit{}, fmt.Errorf("runner %s ended with %d, but its job wouldn't unload: %w", runner, st.Code, err)
 			}
 			os.Remove(s.plist(n))

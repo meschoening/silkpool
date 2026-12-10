@@ -32,6 +32,7 @@ import (
 
 	"github.com/meschoening/silkpool/internal/diagnostics"
 	"github.com/meschoening/silkpool/internal/github"
+	"github.com/meschoening/silkpool/internal/hub"
 	"github.com/meschoening/silkpool/internal/hubstore"
 	"github.com/meschoening/silkpool/internal/node"
 	"github.com/meschoening/silkpool/internal/pool"
@@ -48,6 +49,9 @@ type Hub interface {
 	// HistoryPage returns the page of the Hub's history q picks, newest
 	// first.
 	HistoryPage(ctx context.Context, q hubstore.HistoryQuery) (hubstore.HistoryPage, error)
+	// Jobs returns the waiting jobs of each of the Hub's targets, as the
+	// Hub last read them from GitHub.
+	Jobs(ctx context.Context) ([]hub.TargetJobs, error)
 	// Diagnostics asks a connected node for its diagnostics report, and
 	// waits for it. A node that isn't connected, or whose connection
 	// ends first, fails with diagnostics.ErrNotConnected.
@@ -167,6 +171,9 @@ func refusalOf(reason error) *Refusal {
 	var invalid node.InvalidName
 	var unknown pool.UnknownTarget
 	var inUse hubstore.TargetInUse
+	var noTarget pool.NoNodeTarget
+	var otherOwner pool.OtherOwner
+	var noConnection hubstore.UnknownConnection
 	switch {
 	case errors.As(reason, &taken):
 		return &Refusal{Code: "name-taken", Message: reason.Error(), Suggestion: taken.Suggestion}
@@ -174,10 +181,18 @@ func refusalOf(reason error) *Refusal {
 		return &Refusal{Code: "invalid-name", Message: reason.Error()}
 	case errors.As(reason, &unknown):
 		return &Refusal{Code: "unknown-target", Message: reason.Error()}
+	case errors.As(reason, &noTarget):
+		return &Refusal{Code: "no-target", Message: reason.Error()}
+	case errors.As(reason, &otherOwner):
+		return &Refusal{Code: "other-owner", Message: reason.Error()}
 	case errors.As(reason, &inUse):
 		return &Refusal{Code: "target-in-use", Message: reason.Error()}
+	case errors.As(reason, &noConnection):
+		return &Refusal{Code: "unknown-connection", Message: reason.Error()}
 	case errors.Is(reason, node.ErrNoBudget):
 		return &Refusal{Code: "no-budget", Message: reason.Error()}
+	case errors.Is(reason, node.ErrDesktopNotLocal):
+		return &Refusal{Code: "desktop-not-local", Message: reason.Error()}
 	case errors.Is(reason, pool.ErrKeepHistory):
 		return &Refusal{Code: "invalid-keep-history", Message: reason.Error()}
 	}

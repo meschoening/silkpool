@@ -2,6 +2,7 @@ package hubcli
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"strings"
 	"text/tabwriter"
@@ -10,6 +11,7 @@ import (
 	"github.com/meschoening/silkpool/internal/hubservice"
 	"github.com/meschoening/silkpool/internal/hubsocket"
 	"github.com/meschoening/silkpool/internal/hubstore"
+	"github.com/meschoening/silkpool/internal/node"
 	"github.com/meschoening/silkpool/internal/wording"
 )
 
@@ -200,13 +202,9 @@ func runNodeList(ctx context.Context, s *session, args []string) int {
 		return ExitOK
 	}
 	tw := tabwriter.NewWriter(s.env.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "Name\tOS\tState\tConnection\tTarget\tLabels")
+	fmt.Fprintln(tw, "Name\tOS\tState\tConnection\tTargets\tLabels")
 	for _, n := range l.Nodes {
 		state, connection := s.state(n)
-		target := n.Target
-		if target == "" {
-			target = "No target"
-		}
 		labels := strings.Join(n.Labels, ", ")
 		if labels == "" {
 			labels = "—"
@@ -215,7 +213,7 @@ func runNodeList(ctx context.Context, s *session, args []string) int {
 		if platform == "" {
 			platform = "—"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", n.Name, platform, state, connection, wording.Quote(target), labels)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", n.Name, platform, state, connection, n.Targets(), labels)
 	}
 	tw.Flush()
 	return ExitOK
@@ -243,21 +241,41 @@ func runNodeRename(ctx context.Context, s *session, args []string) int {
 func paused(n hubops.Node) bool { return n.State == "Drained" || n.State == "Draining" }
 
 func runNodeSetTarget(ctx context.Context, s *session, args []string) int {
-	fs := s.flags("node set-target", "silkpool-hub node set-target <name> <target> [--json]")
+	fs := s.flags("node set-target", "silkpool-hub node set-target <name> <target> [--slots <slots>] [--json]")
+	slots := fs.String("slots", "", "")
 	rest, code, ok := s.parse(fs, args, 2, 2)
 	if !ok {
 		return code
 	}
+	req := hubsocket.Request{Op: "node.set-target", Name: rest[0], Target: rest[1]}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "slots" {
+			req.Slots = slots
+		}
+	})
 	var r hubops.NodeChange
-	if code := s.ask(ctx, hubsocket.Request{Op: "node.set-target", Name: rest[0], Target: rest[1]}, &r); code != ExitOK || s.json {
+	if code := s.ask(ctx, req, &r); code != ExitOK || s.json {
 		return code
 	}
 	n := r.Node
-	if !r.Changed {
-		s.out("%s runs jobs for %s already.", n.Name, wording.Quote(n.Target))
-		return ExitOK
+	set, _ := node.ParseSlots(*slots)
+	runs := "runs"
+	if len(set.Numbers()) > 1 {
+		runs = "run"
 	}
-	s.out("%s runs jobs for %s now. Its idle runners are retired and minted again there, and busy ones finish their jobs first.", n.Name, wording.Quote(n.Target))
+	switch {
+	case !r.Changed && set == 0:
+		s.out("%s runs jobs for %s already, on every slot.", n.Name, wording.Quote(n.Target))
+		return ExitOK
+	case !r.Changed:
+		s.out("%s's %s %s jobs for %s already.", n.Name, wording.Slots(set), runs, wording.Quote(rest[1]))
+		return ExitOK
+	case set == 0:
+		s.out("%s runs jobs for %s now, on every slot. Its idle runners are retired and minted again there, and busy ones finish their jobs first.", n.Name, wording.Quote(n.Target))
+	default:
+		s.out("%s's %s %s jobs for %s now. Its idle runners are retired and minted again, and busy ones finish their jobs first.",
+			n.Name, wording.Slots(set), runs, wording.Quote(rest[1]))
+	}
 	if paused(n) {
 		s.out("It's paused, so it takes jobs there once it's resumed.")
 	}

@@ -31,7 +31,7 @@
 {{/* The name, the state chip, the Removing mark, and the OS line with how long it has shown its state, or when it was last seen. */}}
 {{define "node-head"}}<div class="nh" id="node-head"><span class="h1">{{.Node.Name}}</span>{{template "chip" .Node}}{{if .Removing}}<span class="mark">Removing</span>{{end}}<span class="meta">{{with .Platform}}{{.}} · {{end}}{{if .Node.LastKnown}}{{.Age}}{{else}}{{.Node.State}}{{with .Age}} {{.}}{{end}}{{end}}</span></div>{{end}}
 
-{{/* The left column: the node's notices and the Hub's, the state sentence, the slots with the slot-limit stepper, the budget with a stepper for each half, and the commands. */}}
+{{/* The left column: the node's notices and the Hub's, the state sentence, the slots with the slot-limit stepper, the budget with a stepper for each half, the cache, a Mac's desktop jobs, and the commands. */}}
 {{define "node-state"}}<div class="stack" id="node-state">
 {{- template "notices" .Node}}
 {{- with .HubNotices}}
@@ -49,6 +49,8 @@
 <p class="meta">No slots are open while it's paused.</p>
 {{- end}}
 {{template "budget" .}}
+{{template "cache" .}}
+{{- template "desktop" .}}
 {{template "controls" .}}
 </div>{{end}}
 
@@ -62,6 +64,47 @@
 <p class="meta">{{.Budget.Line}}</p>
 {{- end}}
 </div>{{end}}
+
+{{/* The Cache row: off, with a button that turns it on with the default cap; or on, with a stepper for its cap, then Empty cache… and Turn cache off…, or the confirmation of either. Then the cache in words, and where it's kept, which only the node's CLI changes. On a Linux node, the Containers line, with Turn containers on… and its confirmation while the cache is on, or Turn containers off. */}}
+{{define "cache"}}<div class="stack" data-key="cache"><div class="row sh"><h2 class="h2">Cache</h2>
+{{- if .Cache.On}}<form class="step" method="post" action="{{.Node.Post}}/cache"><span class="meta">Cap</span><input type="hidden" name="revision" value="{{.Revision}}"><button name="cap" value="{{.Cache.Fewer}}" aria-label="Smaller cap"{{if or .Node.Locked (not .Cache.Fewer)}} disabled{{end}}>−</button><b>{{.Cache.Cap}}</b><button name="cap" value="{{.Cache.More}}" aria-label="Larger cap"{{if .Node.Locked}} disabled{{end}}>+</button></form>
+{{- else}}<form method="post" action="{{.Node.Post}}/cache"><input type="hidden" name="revision" value="{{.Revision}}"><button class="btn is-sm" name="cap" value="{{.Cache.Default}}"{{if .Node.Locked}} disabled{{end}}>Turn cache on</button></form>
+{{- end}}</div>
+<p class="meta">{{.Cache.Line}}</p>
+{{- with .Cache.Kept}}
+<p class="meta">{{.}}</p>
+{{- end}}
+{{- if eq .Confirm "empty-cache"}}
+<div class="cf"><p>{{.Cache.EmptyConfirm}}</p><form class="btns" method="post" action="{{.Node.Post}}/cache"><input type="hidden" name="do" value="empty"><a class="btn" href="{{.Node.Post}}">Keep it</a><button class="btn is-red">Empty cache</button></form></div>
+{{- else if eq .Confirm "cache-off"}}
+<div class="cf"><p>{{.Cache.OffConfirm}}</p><form class="btns" method="post" action="{{.Node.Post}}/cache"><input type="hidden" name="do" value="off"><a class="btn" href="{{.Node.Post}}">Keep it</a><button class="btn is-red">Turn cache off</button></form></div>
+{{- else if .Cache.On}}
+<div class="btns">{{if .Node.Locked}}<span class="lnk is-off">Empty cache…</span><span class="lnk is-off">Turn cache off…</span>{{else}}<a class="lnk" href="{{.Node.Post}}?confirm=empty-cache">Empty cache…</a><a class="lnk" href="{{.Node.Post}}?confirm=cache-off">Turn cache off…</a>{{end}}</div>
+{{- end}}
+{{- if .Cache.Linux}}
+<p class="meta">{{.Cache.Containers}}</p>
+{{- if eq .Confirm "containers-on"}}
+<div class="cf"><p>{{.Cache.ContainersConfirm}}</p><form class="btns" method="post" action="{{.Node.Post}}/cache"><input type="hidden" name="do" value="containers-on"><input type="hidden" name="revision" value="{{.Revision}}"><a class="btn" href="{{.Node.Post}}">Keep them off</a><button class="btn is-red">Turn containers on</button></form></div>
+{{- else if .Cache.ContainersOn}}
+<form class="btns" method="post" action="{{.Node.Post}}/cache"><input type="hidden" name="do" value="containers-off"><button class="lnk"{{if .Node.Locked}} disabled{{end}}>Turn containers off</button></form>
+{{- else if .Cache.On}}
+<div class="btns">{{if .Node.Locked}}<span class="lnk is-off">Turn containers on…</span>{{else}}<a class="lnk" href="{{.Node.Post}}?confirm=containers-on">Turn containers on…</a>{{end}}</div>
+{{- end}}
+{{- end}}
+</div>{{end}}
+
+{{/* A Mac's Desktop jobs row: the setting in words, then Turn desktop jobs off, and, while they run without asking, Ask before each job; or, while they're off, that only the Mac itself turns them on. The page never turns them on (ADR 0022). Any other node has none. */}}
+{{define "desktop"}}{{if .Desktop.Mac}}
+<div class="stack" data-key="desktop"><div class="row sh"><h2 class="h2">Desktop jobs</h2>
+{{- if .Desktop.On}}<form method="post" action="{{.Node.Post}}/desktop"><input type="hidden" name="do" value="off"><button class="btn is-sm"{{if .Node.Locked}} disabled{{end}}>Turn desktop jobs off</button></form>{{end}}</div>
+<p class="meta">{{.Desktop.Line}}</p>
+{{- if .Desktop.Auto}}
+<form class="btns" method="post" action="{{.Node.Post}}/desktop"><input type="hidden" name="do" value="auto-off"><button class="lnk"{{if .Node.Locked}} disabled{{end}}>Ask before each job instead</button></form>
+{{- end}}
+{{- with .Desktop.OnHere}}
+<p class="meta">{{.}}</p>
+{{- end}}
+</div>{{end}}{{end}}
 
 {{/* The commands: the verbs and Stop now, or Stop now's confirmation naming the jobs, or, while it's being removed, only Stop now. Then where the last command is. */}}
 {{define "controls"}}<div class="ctl" data-key="controls">
@@ -98,7 +141,7 @@
 {{/* Auto-resume, or its editor while it's open. */}}
 {{define "node-auto-resume"}}<div class="box" id="node-auto-resume">{{if .Editor}}{{template "auto-resume-editor" .Editor}}{{else}}{{template "auto-resume" .Node}}{{end}}</div>{{end}}
 
-{{/* What the node runs jobs for: its name, target and labels, which the Hub owns, so they stay editable while it isn't connected; its runs-on line; and the machine. */}}
+{{/* What the node runs jobs for: its name, its target and the slots with their own, and labels, which the Hub owns, so they stay editable while it isn't connected; its runs-on line; and the machine. */}}
 {{define "node-settings"}}<div class="box" id="node-settings"><h2 class="h2">Runs jobs for</h2>
 <dl class="kv">
 <dt>Name</dt><dd>
@@ -106,9 +149,17 @@
 {{- else}}{{.Node.Name}}{{if not .Removing}} <a class="lnk" href="{{.Node.Post}}?rename">Rename</a>{{end}}{{end}}</dd>
 <dt>Target</dt><dd>
 {{- if .Removing}}{{or .Target "None"}}
+{{- range .SlotTargets}}<p class="meta">{{.Slots}}: {{.Target}}</p>{{end}}
 {{- else}}<form class="btns" method="post" action="{{.Node.Post}}/target"><select class="inp" name="target" aria-label="Target" required>{{if not .Target}}<option value="" selected>Choose a target…</option>{{end}}{{range .Targets}}<option{{if eq . $.Target}} selected{{end}}>{{.}}</option>{{end}}</select><button class="btn is-sm">Save</button></form>
-<p class="meta">Idle runners move at once; busy ones finish first.</p>
+<p class="meta">{{if .SlotTargets}}For the slots below without their own. Saving gives every slot this target. {{end}}Idle runners move at once; busy ones finish first.</p>
 {{- end}}</dd>
+{{- if and .Target (not .Removing)}}
+<dt>Slots</dt><dd>
+{{- range .SlotTargets}}<form class="btns" method="post" action="{{$.Node.Post}}/target"><input type="hidden" name="slots" value="{{.Written}}"><input type="hidden" name="target" value="{{$.Target}}"><span>{{.Slots}}: {{.Target}}</span><button class="lnk">Use the node's target</button></form>
+{{- with .Above}}<p class="meta amber">{{.}}</p>{{end}}{{end}}
+<form class="btns" method="post" action="{{.Node.Post}}/target"><input class="inp is-short" name="slots" placeholder="2-3" aria-label="Slots" required autocomplete="off" spellcheck="false"><select class="inp" name="target" aria-label="Their target" required>{{range .Targets}}<option{{if eq . $.Target}} selected{{end}}>{{.}}</option>{{end}}</select><button class="btn is-sm">Give them this target</button></form>
+<p class="meta">A slot runs jobs for one target. A node runs jobs for one owner's targets.</p></dd>
+{{- end}}
 <dt>Labels</dt><dd><div class="btns labels"><span class="mark">{{.PoolLabel}}</span>{{with .OS}}<span class="mark">{{.}}</span><span class="mark">{{$.Arch}}</span>{{end}}
 {{- range .Labels}}{{if $.Removing}}<span class="mark is-own">{{.}}</span>{{else}}<form class="mark is-own" method="post" action="{{$.Node.Post}}/labels/remove"><input type="hidden" name="label" value="{{.}}">{{.}}<button class="lnk" aria-label="Remove {{.}}">×</button></form>{{end}}{{end}}</div>
 {{- if not .Removing}}
@@ -117,7 +168,8 @@
 {{- with .SelfHosted}}
 <p class="meta amber">{{.}}</p>
 {{- end}}</dd>
-<dt>Jobs use</dt><dd>{{with .RunsOn}}{{template "copy" .}}{{else with .NoRunsOn}}<p class="meta">{{.}}</p>{{else}}<p class="meta">Its runs-on line shows once it has connected.</p>{{end}}</dd>
+<dt>Jobs use</dt><dd>{{with .RunsOn}}{{template "copy" .}}{{else with .NoRunsOn}}<p class="meta">{{.}}</p>{{else}}<p class="meta">Its runs-on line shows once it has connected.</p>{{end}}
+{{- with .DesktopRunsOn}}{{template "copy" .}}<p class="meta">Desktop jobs use this line, which only its desktop slot takes.</p>{{end}}</dd>
 <dt>Machine</dt><dd>{{or .Platform "Not connected yet"}}</dd>
 </dl>
 </div>{{end}}

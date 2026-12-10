@@ -9,8 +9,6 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-
-	"github.com/meschoening/silkpool/internal/node"
 )
 
 // logOwner is the owner a log in _diag must have for the reset to copy
@@ -20,24 +18,24 @@ type logOwner = *windows.SID
 // copyLogs copies the _diag logs of slot n's last runner, as its record
 // names it, into the runner's folder in the agent's logs, beside its
 // listener's output (copyDiag), and returns the run its Worker log
-// names. sid is the service account's, which must own each log. Then it
+// names, with the job-started hook's refusal. sid is the service account's, which must own each log. Then it
 // prunes the runners' folders, as of now. Without a recorded runner or
 // an account, there's nothing to copy.
-func (s *Slots) copyLogs(n int, sid string, now time.Time) (node.Run, error) {
+func (s *Slots) copyLogs(n int, sid string, now time.Time) (diagRead, error) {
 	runner, err := s.recordedRunner(n)
 	if err != nil {
-		return node.Run{}, err
+		return diagRead{}, err
 	}
 	if runner == "" || sid == "" {
-		return node.Run{}, nil
+		return diagRead{}, nil
 	}
 	owner, err := windows.StringToSid(sid)
 	if err != nil {
-		return node.Run{}, fmt.Errorf("the service account's SID %q: %w", sid, err)
+		return diagRead{}, fmt.Errorf("the service account's SID %q: %w", sid, err)
 	}
 	run, err := copyDiag(s.RunnerRoot(n), s.RunnerLogs(runner), owner, diagCap)
 	if err != nil {
-		return node.Run{}, err
+		return diagRead{}, err
 	}
 	return run, s.pruneLogs(now)
 }

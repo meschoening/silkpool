@@ -183,7 +183,7 @@ func (d *Dashboard) activityPage(act hubops.Activity, key, name string, later bo
 
 // entries returns es in words, newest first, as a list shows them.
 func (d *Dashboard) entries(es []hubops.ActivityEntry) []activityEntry {
-	c := d.hubClock()
+	c := d.historyClock()
 	var out []activityEntry
 	for _, e := range es {
 		entry := activityEntry{HistoryLine: c.History(e.Entry, e.Name), Key: "e" + strconv.FormatInt(e.ID, 10), At: e.At.UTC().Format(time.RFC3339), Node: e.Name, when: e.At}
@@ -197,7 +197,7 @@ func (d *Dashboard) entries(es []hubops.ActivityEntry) []activityEntry {
 
 // days returns entries, newest first, grouped by day in the Hub's zone.
 func (d *Dashboard) days(entries []activityEntry) []activityDay {
-	c := d.hubClock()
+	c := d.historyClock()
 	var out []activityDay
 	for _, e := range entries {
 		day := e.when.In(c.Zone).Format(time.DateOnly)

@@ -57,7 +57,7 @@ const Width = 340
 // Parts are the panel's live parts, top to bottom: templates of the
 // page, each one element whose id is its name, which a push carries
 // when it has changed.
-var Parts = []string{"panel-head", "panel-state", "panel-slots", "panel-auto-resume", "panel-actions", "panel-foot"}
+var Parts = []string{"panel-head", "panel-state", "panel-slots", "panel-auto-resume", "panel-desktop", "panel-actions", "panel-foot"}
 
 var parsed = sync.OnceValue(func() *template.Template {
 	return template.Must(ui.Templates().ParseFS(templateFiles, "templates/*.tmpl"))
@@ -69,6 +69,7 @@ var parsed = sync.OnceValue(func() *template.Template {
 type Sender interface {
 	Command(ctx context.Context, e availability.Event) (control.Reply, error)
 	Dismiss(ctx context.Context, notices []int64) (control.Reply, error)
+	Answer(ctx context.Context, notice int64, approve bool) (control.Reply, error)
 }
 
 // sendFor is how long a command from the panel may take before the panel
@@ -105,6 +106,9 @@ type Panel struct {
 	// which it says until saidUntil.
 	said      string
 	saidUntil time.Time
+	// asked are the IDs of the desktop jobs' questions Asked has
+	// returned, while the node still shows them.
+	asked map[int64]bool
 }
 
 // shown is the node a status reports, read as the panel shows it.
@@ -270,6 +274,8 @@ type page struct {
 	StopConfirm string
 	// Editor is auto-resume's editor, while it's open.
 	Editor *ui.Editor
+	// Desktop is a Mac's Desktop jobs row, or nil anywhere else.
+	Desktop *desktopRow
 	// Hub is the footer's Hub line, and HubDetail what it means while the
 	// Hub is offline. Dashboard is the Hub's dashboard.
 	Hub, HubDetail, Dashboard string
@@ -301,6 +307,13 @@ func (p *Panel) page(q url.Values) page {
 	if a.SlotLimit < availability.MaxSlotLimit {
 		pg.More = a.SlotLimit + 1
 	}
+	if p.mac || n.Node.Machine.MacOS {
+		d := a.Desktop
+		pg.Desktop = &desktopRow{On: d.On, Auto: d.On && d.Auto, Line: n.Desktop(), NoAccount: n.Node.Console == ""}
+		if !d.On {
+			pg.Desktop.Warning = wording.TrayDesktopWarning(n.Node.Console)
+		}
+	}
 	pg.Hub, pg.HubDetail = n.TrayHub(p.shown.hubURL)
 	pg.Dashboard = dashboard(p.shown.hubURL)
 	pg.Confirm = q.Get("confirm") == "stop" && pg.Jobs && !n.Locked
@@ -315,6 +328,20 @@ func (p *Panel) page(q url.Values) page {
 		pg.Editor = ui.EditorFor(n, a.AutoResume, rev)
 	}
 	return pg
+}
+
+// A desktopRow is a Mac's Desktop jobs row (ADR 0022): a switch that
+// turns desktop jobs on, as whoever is signed in at the console, or off,
+// and while they're on, one that runs them without asking. The tray is
+// the node's own, so it may turn either on, as the dashboard may not.
+type desktopRow struct {
+	On, Auto bool
+	// Line is the setting in words, and Warning what turning them on
+	// means, while they're off.
+	Line, Warning string
+	// NoAccount reports that nobody is signed in at the console, so
+	// there's no account to turn them on as.
+	NoAccount bool
 }
 
 // dashboard is the Hub's dashboard at hubURL, or empty if hubURL isn't a
@@ -391,6 +418,9 @@ func (p *Panel) routes() *http.ServeMux {
 	m.HandleFunc("POST "+Path+"/slot-limit", p.slotLimit)
 	m.HandleFunc("POST "+Path+"/auto-resume", p.autoResume)
 	m.HandleFunc("POST "+Path+"/dismiss", p.dismiss)
+	m.HandleFunc("POST "+Path+"/answer", p.answerJob)
+	m.HandleFunc("POST "+Path+"/desktop", p.desktop)
+	m.HandleFunc("POST "+Path+"/desktop-auto", p.desktopAuto)
 	return m
 }
 
@@ -431,6 +461,51 @@ func (p *Panel) serve(w http.ResponseWriter, q url.Values) {
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
 	w.Write(b.Bytes())
+}
+
+// A Question is a desktop job's notice as the tray's notification posts
+// it (ADR 0022): an ID of its own, which the OS keeps it under, its
+// title, and its body.
+type Question struct{ ID, Title, Body string }
+
+// Asked returns the desktop jobs' questions that the node has shown
+// since Asked last returned, for the tray to post as notifications, so
+// each is posted once, however often the status is read: a question
+// that was already waiting when the tray started is new to it too.
+func (p *Panel) Asked() []Question {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.have || p.down != nil {
+		return nil
+	}
+	var fresh []Question
+	fresh, p.asked = asked(p.asked, p.shown.node)
+	return fresh
+}
+
+// asked returns the questions n shows that seen doesn't hold, and the
+// IDs of every question n shows, which are the ones seen next time.
+func asked(seen map[int64]bool, n node.Node) ([]Question, map[int64]bool) {
+	var fresh []Question
+	now := map[int64]bool{}
+	for _, x := range n.Notices {
+		if x.Kind != node.NoticeDesktopJob {
+			continue
+		}
+		now[x.ID] = true
+		if seen[x.ID] {
+			continue
+		}
+		account := n.Availability.Desktop.Account
+		for _, s := range n.Slots {
+			if s.Number == x.Slot && s.Runner.Desktop != "" {
+				account = s.Runner.Desktop
+			}
+		}
+		title, body := wording.DesktopNotification(x.Detail, account)
+		fresh = append(fresh, Question{ID: "silkpool-desktop-job-" + strconv.FormatInt(x.ID, 10), Title: title, Body: body})
+	}
+	return fresh, now
 }
 
 // Assets are the files the panel loads beside the shared UI package's:

@@ -57,10 +57,13 @@ type Reported struct {
 }
 
 // Issued is a command from the dashboard or the Hub's CLI for a node: a
-// node.Command, or a node.Dismiss of one of its notices. It's sent only
-// to a connected node, and otherwise refused with "Not connected: not
-// sent". Nothing is queued. A budget for a Mac is refused with
-// ChangeRefused and node.ErrNoBudget, since a Mac has none.
+// node.Command, a node.Dismiss of one of its notices, or a node.Answer
+// to a desktop job's question. It's sent only to a connected node, and
+// otherwise refused with "Not connected: not sent". Nothing is queued. A
+// budget for a Mac is refused with ChangeRefused and node.ErrNoBudget,
+// since a Mac has none, and turning desktop jobs, or running them
+// without asking, on with node.ErrDesktopNotLocal, since only the node
+// itself may (ADR 0022).
 type Issued struct {
 	Node    string
 	Command node.Event
@@ -102,11 +105,22 @@ type RunnerAppChanged struct {
 
 // AddTarget tells the pool the operator added Target, which covers
 // Scope, from Origin, or that its scope changed. Its runner version comes
-// with RunnerAppChanged.
+// with RunnerAppChanged. Authorized is its GitHub connection's list of
+// authorized users (ADR 0021), or nil if it has none.
 type AddTarget struct {
-	Target string
-	Scope  node.Scope
-	Origin node.Origin
+	Target     string
+	Scope      node.Scope
+	Origin     node.Origin
+	Authorized []string
+}
+
+// Authorize tells the pool that Targets, every target of one GitHub
+// connection, now have Logins as their list of authorized users (ADR
+// 0021), which the pool sends each connected node that uses one of them.
+// The Hub's store writes the change into history, as the connection's.
+type Authorize struct {
+	Targets []string
+	Logins  []string
 }
 
 // DropTarget tells the pool the operator removed Target, from Origin.
@@ -152,13 +166,18 @@ type Rename struct {
 	Origin node.Origin
 }
 
-// Retarget gives a node Target as its target, from Origin. If it's
-// connected, it's sent its new Hub settings, and its runners, minted for
-// its old target, are retired. It's answered with ChangeRefused if the
-// pool doesn't hold the target. A tombstone keeps its target.
+// Retarget gives a node Target as its target, from Origin: with no
+// Slots, the target of every slot, and otherwise only of Slots, which
+// the node's own target then no longer covers. If it's connected, it's
+// sent its new Hub settings, and its runners are retired. It's answered
+// with ChangeRefused if the pool doesn't hold the target, if Slots name
+// slots of a node with no target of its own, or if the target's owner
+// isn't that of the node's other targets. A tombstone keeps its
+// targets.
 type Retarget struct {
 	Node   string
 	Target string
+	Slots  node.SlotSet
 	Origin node.Origin
 }
 
@@ -215,6 +234,7 @@ func (Delivered) event()        {}
 func (RunnerAppChanged) event() {}
 func (AddTarget) event()        {}
 func (DropTarget) event()       {}
+func (Authorize) event()        {}
 func (TargetLost) event()       {}
 func (TargetRegained) event()   {}
 func (MakeCode) event()         {}
@@ -231,8 +251,8 @@ func (RefuseSignIn) event()     {}
 // node, which the Hub sends only while it's connected.
 type Effect interface{ effect() }
 
-// Send sends a node a message: a node.Command, a node.Dismiss or a
-// node.Remove, which the node replies to, or a node.HubSettings, which it
+// Send sends a node a message: a node.Command, a node.Dismiss, a
+// node.Answer or a node.Remove, which the node replies to, or a node.HubSettings, which it
 // doesn't.
 type Send struct {
 	Node    string

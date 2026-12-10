@@ -175,6 +175,14 @@ silkpool dismiss
 
 One about a condition can't be dismissed, and clears by itself once the condition ends. `silkpool dismiss` lists each one still showing, with what clears it.
 
+## Refused jobs
+
+A node runs only authorized GitHub users' jobs: a job runs only if the user it's for, the user who started or re-ran it, and, for a pull request, the pull request's author are all on the list of its GitHub connection. A job of anyone else's fails before any of its steps run, with no step run after it, `if: always()` ones included. Its entry in the dashboard's Activity reads "Refused job …", naming who wasn't listed. On GitHub, it fails with no log: its "Set up runner" step, Silkpool's check, shows as never finished, and its own steps as never run. To let that person's jobs run, add them to the list ([Authorized users](install-hub-linux.md#authorized-users)), then run the job again.
+
+A node whose Hub sends it no list takes no jobs, and shows Degraded with "Agent and Hub versions don't match", saying the Hub sent no list. So does a node whose Silkpool is older than its Hub's, saying to upgrade it. Upgrade whichever is older.
+
+The check is of who started a job, not of what it runs: a compromised dependency in a listed user's own code still runs as theirs.
+
 ## Every command
 
 These are all the `silkpool` commands, as `silkpool help` gives them on Linux and macOS. On Windows, it says "Needs a PowerShell run as administrator." in place of "Needs sudo.", and those commands run there without `sudo`.
@@ -189,13 +197,16 @@ These are all the `silkpool` commands, as `silkpool help` gives them on Linux an
 | `silkpool auto-resume [on\|set\|off] [flags]` | Show or change when a pause ends by itself. |
 | `silkpool slot-limit [<n>] [--revision N]` | Show or change how many slots this node has. |
 | `silkpool budget [--memory\|--cpus\|--none]` | Show or change the memory and CPU its slots may use. |
+| `silkpool cache [on\|off\|empty] [flags]` | Show or change the cache folder jobs keep between them. |
+| `silkpool containers [on\|off] [flags]` | Show or change whether jobs may run containers (Linux). |
+| `silkpool desktop [on\|off\|auto] [flags]` | Show or change desktop jobs, which open windows as you (macOS), or approve or deny one. |
 | `silkpool enroll <code> [--name <name>]` | Enroll this machine in a Hub. Needs sudo. |
 | `silkpool remove [--force] [--yes] [--json]` | Remove this machine from its Hub. Needs sudo. |
 | `silkpool set-hub-url <url> [--json]` | Point this node at its Hub's new URL. Needs sudo. |
 | `silkpool diagnostics [--json]` | Print the diagnostics report. |
 | `silkpool version [--json]` | Print the CLI's and the service's versions. |
 
-The install pages give `enroll`, `remove`, `budget` and `diagnostics`, and [Install a Hub on Linux](install-hub-linux.md) gives `set-hub-url`. `silkpool version` prints the CLI's version and the running service's, which differ only until an upgrade has restarted the service:
+The install pages give `enroll`, `remove`, `budget`, `cache`, `containers` and `diagnostics`, and [Install a Hub on Linux](install-hub-linux.md) gives `set-hub-url`. `silkpool version` prints the CLI's version and the running service's, which differ only until an upgrade has restarted the service:
 
 ```text
 CLI      <version>

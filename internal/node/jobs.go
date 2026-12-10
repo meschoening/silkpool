@@ -38,6 +38,19 @@ type Job struct {
 	// process may not have been the one using the most.
 	OutOfMemory  bool
 	MemoryBudget int64
+	// Refused is the job-started hook's refusal of the job, which killed
+	// its Worker before any step ran (ADR 0021), or nil if it ran.
+	Refused *Refusal
+}
+
+// A Refusal is the job-started hook's refusal of a job (ADR 0021).
+type Refusal struct {
+	// Unlisted are the job's people who aren't authorized users of the
+	// node, each once: its actor, its triggering actor or its pull
+	// request's author, as the hook recorded them. An empty one is a name
+	// the runner didn't give, or the record didn't hold as a login. None
+	// means the node had no list.
+	Unlisted []string
 }
 
 // An Outcome is how a job ended, as the node saw it.
@@ -167,16 +180,17 @@ func (a *applying) jobEnded(s *Slot) {
 }
 
 // jobRecorded records the job s's last runner held, with run if it's a
-// run of the node's target, now that the slot's logs are copied or its
+// run of the target of s, and the hook's refusal, if any, now that the slot's logs are copied or its
 // reset has ended without the copy reporting. An interrupted job raises
 // a notice, which carries the job and its run.
-func (a *applying) jobRecorded(s *Slot, run Run) {
+func (a *applying) jobRecorded(s *Slot, run Run, refused *Refusal) {
 	j := s.Ended
 	if j.Name == "" {
 		return
 	}
 	s.Ended = Job{}
-	if run.ID > 0 && a.n.Scope.covers(run.Repository) {
+	j.Refused = refused
+	if _, scope := a.n.TargetOf(s.Number); run.ID > 0 && scope.covers(run.Repository) {
 		j.Run = run
 		j.Run.Number = max(run.Number, 0)
 	}

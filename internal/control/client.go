@@ -223,6 +223,12 @@ func (c *Client) Dismiss(ctx context.Context, id string, notices []int64) (Reply
 	return c.reply(ctx, message{Type: typeDismiss, ID: id, Notices: notices})
 }
 
+// Answer approves or denies the desktop job the notice with ID notice
+// asks about (ADR 0022).
+func (c *Client) Answer(ctx context.Context, id string, notice int64, approve bool) (Reply, error) {
+	return c.reply(ctx, message{Type: typeAnswer, ID: id, Notices: []int64{notice}, Approve: approve})
+}
+
 // Enroll enrolls the machine with an enrollment code, asking for name,
 // or for the Hub's choice if it's empty.
 func (c *Client) Enroll(ctx context.Context, id, code, name string) (Reply, error) {

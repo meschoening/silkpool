@@ -111,6 +111,11 @@ func (f *Fake) Dismiss(context.Context, []int64) (control.Reply, error) {
 	return control.Reply{}, ErrFixture
 }
 
+// Answer fails with ErrFixture.
+func (f *Fake) Answer(context.Context, int64, bool) (control.Reply, error) {
+	return control.Reply{}, ErrFixture
+}
+
 // Status is fixture x's status as the agent on machine, enrolled in the
 // Hub at hubURL, would report it at now, with the fixture's times set
 // from at. A node that isn't enrolled has no Hub, as the agent reports

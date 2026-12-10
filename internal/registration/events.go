@@ -39,7 +39,9 @@ type RunnerRequested struct {
 	Node, NodeName string
 	Slot           int
 	Target         string
-	Random         uint32
+	// Desktop asks for the desktop slot's runner (ADR 0022).
+	Desktop bool
+	Random  uint32
 }
 
 // Generated reports that GitHub generated a runner's JIT config, which
@@ -139,16 +141,21 @@ func (Tick) event()            {}
 type Effect interface{ effect() }
 
 // GenerateJITConfig asks the Hub to have GitHub generate a JIT config
-// for a runner of a node in a target, with the node's labels, and to
-// apply Generated, NameTaken or GenerateFailed.
-type GenerateJITConfig struct{ Node, Runner, Target string }
+// for a runner of a node in a target, with the node's labels, the
+// desktop label in place of the pool label for a Desktop runner (ADR
+// 0022), and to apply Generated, NameTaken or GenerateFailed.
+type GenerateJITConfig struct {
+	Node, Runner, Target string
+	Desktop              bool
+}
 
 // Granted sends a node the runner granted to a slot, with its JIT
 // config.
 type Granted struct {
-	Node   string
-	Slot   int
-	Runner string
+	Node    string
+	Slot    int
+	Runner  string
+	Desktop bool
 }
 
 // GrantFailed tells a node that a slot's runner couldn't be granted:

@@ -63,8 +63,27 @@ import (
 // Without an account the record proves, it copies no logs, and what's
 // flagged in the slot's folders fails the step.
 func (s *Slots) Reset(ctx context.Context, n int) []node.Event {
+	if a, ok, err := s.desktopOf(n); err != nil || ok {
+		var run diagRead
+		var left []string
+		if err == nil {
+			run, left, err = s.resetDesktop(ctx, n, a, time.Now())
+		}
+		events := []node.Event{node.LogsCopied{Slot: n, Run: run.Run, Refused: run.Refused}}
+		if err != nil {
+			return append(events, node.ResetFailed{Slot: n, Detail: detail(err)})
+		}
+		// The job may have filled its folder of the cache: its tidy, and
+		// the service account's clean if it's due, wait for every slot to
+		// be idle, this one too.
+		s.cache.mu.Lock()
+		s.cache.due = true
+		s.cache.mu.Unlock()
+		s.cleanIfIdle(ctx, false)
+		return append(events, node.DesktopLeftovers{Slot: n, Items: left}, node.SlotReset{Slot: n})
+	}
 	run, err := s.reset(ctx, n, time.Now())
-	events := []node.Event{node.LogsCopied{Slot: n, Run: run}}
+	events := []node.Event{node.LogsCopied{Slot: n, Run: run.Run, Refused: run.Refused}}
 	if err != nil {
 		return append(events, node.ResetFailed{Slot: n, Detail: detail(err)})
 	}
@@ -74,8 +93,8 @@ func (s *Slots) Reset(ctx context.Context, n int) []node.Event {
 	return append(events, node.SlotReset{Slot: n})
 }
 
-func (s *Slots) reset(ctx context.Context, n int, now time.Time) (node.Run, error) {
-	var run node.Run
+func (s *Slots) reset(ctx context.Context, n int, now time.Time) (diagRead, error) {
+	var run diagRead
 	a, err := s.whose(ctx)
 	if err != nil {
 		return run, fmt.Errorf("slot %d's reset couldn't read the service account: %w", n, err)
@@ -233,14 +252,23 @@ const unloadWait = 30 * time.Second
 // that launchd loaded from another plist isn't Silkpool's: it's left,
 // and fails the step.
 func (s *Slots) unloadJob(ctx context.Context, n int) error {
-	return s.unload(ctx, s.JobLabel(n), s.plist(n))
+	domain, err := s.domainOf(n)
+	if err != nil {
+		return err
+	}
+	return s.unloadIn(ctx, domain, s.JobLabel(n), s.plist(n))
 }
 
 // unload unloads the job label, if launchd holds it from plist, its
 // plist in the jobs' folder, as unloadJob does a slot's, and deletes the
 // plist.
 func (s *Slots) unload(ctx context.Context, label, plist string) error {
-	st, err := s.ctl.Print(ctx, s.Domain, label)
+	return s.unloadIn(ctx, s.Domain, label, plist)
+}
+
+// unloadIn is unload in the launchd domain domain.
+func (s *Slots) unloadIn(ctx context.Context, domain, label, plist string) error {
+	st, err := s.ctl.Print(ctx, domain, label)
 	if err != nil {
 		return err
 	}
@@ -252,7 +280,7 @@ func (s *Slots) unload(ctx context.Context, label, plist string) error {
 		if st.Plist != ours {
 			return fmt.Errorf("its job is loaded from %s, not Silkpool's %s, so it's left", st.Plist, ours)
 		}
-		if err := s.ctl.Bootout(ctx, s.Domain, label); err != nil {
+		if err := s.ctl.Bootout(ctx, domain, label); err != nil {
 			return err
 		}
 		deadline := time.Now().Add(unloadWait)
@@ -265,7 +293,7 @@ func (s *Slots) unload(ctx context.Context, label, plist string) error {
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-			if st, err = s.ctl.Print(ctx, s.Domain, label); err != nil {
+			if st, err = s.ctl.Print(ctx, domain, label); err != nil {
 				return err
 			}
 		}

@@ -18,7 +18,8 @@
 //  4. starts the listener, `Runner.Listener.exe run`, in the slot's
 //     job object, which it makes nested in the node job, with the JIT
 //     config in its environment block, TEMP and TMP in the slot's own
-//     folder, and its output in the log file the agent tails;
+//     folder, the spec's own variables, such as the node's cache's, and
+//     its output in the log file the agent tails;
 //  5. holds all of them until the listener exits, then ends whatever is
 //     left in the job, unloads the profile and stops, with the
 //     listener's exit code as its service-specific exit code.
@@ -130,11 +131,46 @@ type Spec struct {
 	// slot's own job, which the host makes inside it to hold the
 	// listener (NodeJobName and SlotJob).
 	NodeJob, Job string
+	// Env holds more of the listener's variables, each NAME=VALUE, which
+	// replace the account's own of their names: the node's cache, which
+	// outlives jobs (#381). None may be one the host sets itself
+	// (listenerEnv).
+	Env []string
 }
 
 // Args returns s as the start arguments of a slot's service.
 func (s Spec) Args() []string {
-	return []string{"-account", s.Account, "-sid", s.SID, "-root", s.Root, "-temp", s.Temp, "-log", s.Log, "-node-job", s.NodeJob, "-job", s.Job}
+	args := []string{"-account", s.Account, "-sid", s.SID, "-root", s.Root, "-temp", s.Temp, "-log", s.Log, "-node-job", s.NodeJob, "-job", s.Job}
+	for _, kv := range s.Env {
+		args = append(args, "-env", kv)
+	}
+	return args
+}
+
+// envFlag collects each -env, in order.
+type envFlag []string
+
+func (e *envFlag) String() string { return strings.Join(*e, " ") }
+
+func (e *envFlag) Set(kv string) error {
+	*e = append(*e, kv)
+	return nil
+}
+
+// hostSet are the variables the host sets itself, which no -env may.
+var hostSet = append([]string{ConfigVar, VersionRefusedVar, ChannelTimeoutVar, "TEMP", "TMP"}, Forbidden...)
+
+// envName returns the name of the variable kv sets, or an error if it's
+// no NAME=VALUE, or one the host sets itself.
+func envName(kv string) (string, error) {
+	name, _, ok := strings.Cut(kv, "=")
+	switch {
+	case !ok || name == "":
+		return "", fmt.Errorf("-env %q isn't NAME=VALUE", kv)
+	case slices.ContainsFunc(hostSet, func(h string) bool { return strings.EqualFold(h, name) }):
+		return "", fmt.Errorf("-env %q sets %s, which the host sets itself", kv, name)
+	}
+	return name, nil
 }
 
 // ParseSpec reads a Spec from a service's start arguments, refusing
@@ -150,6 +186,7 @@ func ParseSpec(args []string) (Spec, error) {
 	fs.StringVar(&s.Log, "log", "", "")
 	fs.StringVar(&s.NodeJob, "node-job", "", "")
 	fs.StringVar(&s.Job, "job", "", "")
+	fs.Var((*envFlag)(&s.Env), "env", "")
 	if err := fs.Parse(args); err != nil {
 		return Spec{}, fmt.Errorf("the slot host's start arguments: %w", err)
 	}
@@ -165,6 +202,11 @@ func ParseSpec(args []string) (Spec, error) {
 	for _, f := range []struct{ name, value string }{{"root", s.Root}, {"temp", s.Temp}, {"log", s.Log}} {
 		if !absolute(f.value) {
 			errs = append(errs, fmt.Errorf("-%s %q isn't an absolute path", f.name, f.value))
+		}
+	}
+	for _, kv := range s.Env {
+		if _, err := envName(kv); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -205,12 +247,16 @@ const (
 
 // listenerEnv returns the listener's environment: the account's own,
 // env, without ConfigVar, Forbidden, VersionRefusedVar,
-// ChannelTimeoutVar, TEMP and TMP, then TEMP and TMP in the slot's temp
-// folder, VersionRefusedVar and ChannelTimeoutVar set, and the JIT
-// config in ConfigVar. Windows' variable names ignore case, so
-// the names are matched ignoring it.
+// ChannelTimeoutVar, TEMP, TMP and the spec's Env, then TEMP and TMP in
+// the slot's temp folder, the spec's Env, VersionRefusedVar and
+// ChannelTimeoutVar set, and the JIT config in ConfigVar. Windows'
+// variable names ignore case, so the names are matched ignoring it.
 func listenerEnv(env []string, s Spec, config string) []string {
-	drop := append([]string{ConfigVar, VersionRefusedVar, ChannelTimeoutVar, "TEMP", "TMP"}, Forbidden...)
+	drop := slices.Clone(hostSet)
+	for _, kv := range s.Env {
+		name, _, _ := strings.Cut(kv, "=")
+		drop = append(drop, name)
+	}
 	out := slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
 		// A variable whose name starts with "=", such as "=C:", is the
 		// shell's, and keeps its first "=".
@@ -218,5 +264,7 @@ func listenerEnv(env []string, s Spec, config string) []string {
 		name = kv[:min(1, len(kv))] + name
 		return slices.ContainsFunc(drop, func(d string) bool { return strings.EqualFold(d, name) })
 	})
-	return append(out, "TEMP="+s.Temp, "TMP="+s.Temp, VersionRefusedVar+"=1", ChannelTimeoutVar+"="+ChannelTimeout, ConfigVar+"="+config)
+	out = append(out, "TEMP="+s.Temp, "TMP="+s.Temp)
+	out = append(out, s.Env...)
+	return append(out, VersionRefusedVar+"=1", ChannelTimeoutVar+"="+ChannelTimeout, ConfigVar+"="+config)
 }

@@ -62,6 +62,23 @@ type Slots struct {
 	// them.
 	clock    func() time.Time
 	cleaning func(context.Context) error
+	// makingCache stands in for makeCache, which needs root, making a
+	// target's data folder, or is nil for it. Only tests set it.
+	makingCache func(folder string) error
+
+	// cache is what the slots know of the node's cache (#381).
+	cache cacheState
+	// authorized is the node's list of authorized users (ADR 0021).
+	authorized authorizedList
+
+	// checkingEngine stands in for the check of what the slots' engines
+	// need (engineTools) and giving the account subordinate IDs,
+	// changingSubIDs for usermod's changes to them, and pruning for
+	// pruneStore, which need root and Podman, or each is nil for them.
+	// Only tests set them (#380).
+	checkingEngine func() error
+	changingSubIDs func(args []string) error
+	pruning        func(store string) error
 
 	// weakened leaves the sandbox's file system settings off every unit,
 	// so that a test can show the exposure check finding what they hide.
@@ -156,9 +173,12 @@ func (s *Slots) dispatch() {
 // runner must be waited for: until then, systemd keeps its unit for its
 // exit code. Start fails if the unit doesn't start, and then deletes the
 // config file.
-func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.Value) error {
+func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.Value, containers bool, desktop string) error {
 	if err := checkRunner(runner); err != nil {
 		return err
+	}
+	if desktop != "" {
+		return errNoDesktop
 	}
 	a, err := user.Lookup(s.Account())
 	if err != nil {
@@ -170,9 +190,16 @@ func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.V
 	defer s.use.RUnlock()
 	uid, _ := strconv.Atoi(a.Uid)
 	gid, _ := strconv.Atoi(a.Gid)
+	cache, err := s.cacheStart(n, containers)
+	if err != nil {
+		return err
+	}
 	root := s.RunnerRoot(n)
 	if err := ownDir(root, uid, 0o700); err != nil {
 		return fmt.Errorf("slot %d's runner root isn't ready: %w", n, err)
+	}
+	if err := s.writeHook(n); err != nil {
+		return err
 	}
 	if err := writeRecord(filepath.Join(s.Folder(n), runnerFile), runner); err != nil {
 		return fmt.Errorf("can't record runner %s in slot %d: %w", runner, n, err)
@@ -181,7 +208,7 @@ func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.V
 	if err := writeConfig(path, config, uid, gid); err != nil {
 		return fmt.Errorf("can't write the JIT config of runner %s: %w", runner, err)
 	}
-	if err := s.start(ctx, n, runner); err != nil {
+	if err := s.start(ctx, n, runner, cache, uid, gid); err != nil {
 		os.Remove(path)
 		return err
 	}
@@ -191,7 +218,7 @@ func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.V
 // Owner returns the service account's UID and primary group, as the
 // OS's account database has them, which a runner root's links to its
 // install are given.
-func (s *Slots) Owner(context.Context) (uid, gid int, err error) {
+func (s *Slots) Owner(_ context.Context, _ int) (uid, gid int, err error) {
 	a, err := user.Lookup(s.Account())
 	if err != nil {
 		return 0, 0, fmt.Errorf("can't find the service account: %w", err)
@@ -203,7 +230,12 @@ func (s *Slots) Owner(context.Context) (uid, gid int, err error) {
 	return uid, gid, err
 }
 
-func (s *Slots) start(ctx context.Context, n int, runner string) error {
+// start starts runner's unit in slot n, with its target's cache, and
+// first its engine, while the node wants containers (#380): the runner's
+// unit then shares the engine's /tmp and /var/tmp (JoinsNamespaceOf), so
+// that what a job puts there, its containers may mount, and gets the
+// engine's socket (engineEnv). uid and gid are the service account's.
+func (s *Slots) start(ctx context.Context, n int, runner string, cache servedCache, uid, gid int) error {
 	if err := os.MkdirAll(s.RunnerLogs(runner), 0o700); err != nil {
 		return err
 	}
@@ -216,9 +248,34 @@ func (s *Slots) start(ctx context.Context, n int, runner string) error {
 	if err != nil {
 		return fmt.Errorf("can't work out what slot %d may see: %w", n, err)
 	}
-	props := slices.Concat(s.properties(n, runner, dbus.UnixFD(log.Fd())),
-		s.sandbox(s.hidden(n, v), s.Home(), s.RunnerRoot(n)))
-	return s.startUnit(ctx, s.unit(n, runner), props, "runner "+runner+"'s unit")
+	writable := []string{s.Home(), s.RunnerRoot(n)}
+	if cache.folder != "" && cache.root == v.CacheRoot {
+		v.Served, writable = cache.key, append(writable, "-"+cache.folder)
+	} else {
+		cache = servedCache{}
+	}
+	hidden := s.hidden(n, v)
+	props := slices.Concat(s.properties(n, runner, dbus.UnixFD(log.Fd()), cache.folder),
+		s.sandbox(hidden, writable...))
+	if !cache.containers {
+		return s.startUnit(ctx, s.unit(n, runner), props, "runner "+runner+"'s unit")
+	}
+	if err := s.startEngine(ctx, n, runner, cache, uid, gid, hidden, writable); err != nil {
+		return err
+	}
+	engine := s.engineUnit(n, runner)
+	for i, p := range props {
+		if p.Name == "Environment" {
+			var env []string
+			_ = p.Value.Store(&env)
+			props[i].Value = dbus.MakeVariant(append(env, s.engineEnv(n)...))
+		}
+	}
+	props = append(props, property{"JoinsNamespaceOf", dbus.MakeVariant([]string{engine})}, property{"After", dbus.MakeVariant([]string{engine})})
+	if err := s.startUnit(ctx, s.unit(n, runner), props, "runner "+runner+"'s unit"); err != nil {
+		return errors.Join(err, s.stopUnit(context.WithoutCancel(ctx), engine))
+	}
+	return nil
 }
 
 // startUnit starts the transient unit with props, which must keep it
@@ -276,17 +333,18 @@ type execCommand struct {
 // properties are the settings of runner's unit in slot n, besides its
 // sandbox, which writes its output to log. They're the decided ones (ADRs
 // 0006 and 0014): a stop that SIGINTs the listener and kills what's left
-// after 30 s, and a fixed environment. AddRef keeps the unit loaded for
+// after 30 s, and a fixed environment, with the cache's folder, cache, if
+// there's one (#381). AddRef keeps the unit loaded for
 // this connection until Wait reads its exit, and CollectMode unloads it
 // then, however it ended.
-func (s *Slots) properties(n int, runner string, log dbus.UnixFD) []property {
+func (s *Slots) properties(n int, runner string, log dbus.UnixFD, cache string) []property {
 	root := s.RunnerRoot(n)
 	return []property{
 		{"Description", dbus.MakeVariant(fmt.Sprintf("Silkpool runner %s in slot %d", runner, n))},
 		{"Type", dbus.MakeVariant("exec")},
 		{"WorkingDirectory", dbus.MakeVariant(root)},
 		{"ExecStart", dbus.MakeVariant([]execCommand{{s.Launcher, []string{s.Launcher, LaunchMode, root}, false}})},
-		{"Environment", dbus.MakeVariant([]string{"ACTIONS_RUNNER_RETURN_VERSION_DEPRECATED_EXIT_CODE=1", channelTimeoutVar + "=" + channelTimeout})},
+		{"Environment", dbus.MakeVariant(append([]string{"ACTIONS_RUNNER_RETURN_VERSION_DEPRECATED_EXIT_CODE=1", channelTimeoutVar + "=" + channelTimeout}, cacheEnv(cache)...))},
 		{"StandardOutputFileDescriptor", dbus.MakeVariant(log)},
 		{"StandardErrorFileDescriptor", dbus.MakeVariant(log)},
 		{"OOMPolicy", dbus.MakeVariant("continue")},

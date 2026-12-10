@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/meschoening/silkpool/internal/agent"
+	"github.com/meschoening/silkpool/internal/authorized"
 	"github.com/meschoening/silkpool/internal/availability"
 	"github.com/meschoening/silkpool/internal/node"
 	"github.com/meschoening/silkpool/internal/secret"
@@ -33,7 +34,7 @@ type Slots interface {
 	RunnerRoot(n int) string
 	ListenerLog(runner string) string
 	LiveLog(n int, runner string) string
-	Start(ctx context.Context, n int, runner string, config secret.Value) error
+	Start(ctx context.Context, n int, runner string, config secret.Value, containers bool, desktop string) error
 	Stop(ctx context.Context, n int, runner string) error
 	Kill(ctx context.Context, n int, runner string) error
 	Wait(ctx context.Context, n int, runner string) (slot.Exit, error)
@@ -43,6 +44,26 @@ type Slots interface {
 	Reset(ctx context.Context, n int) []node.Event
 	DeleteSlot(ctx context.Context, n int) node.Event
 	SetBudget(ctx context.Context, b availability.Budget) error
+	// WantCache records the cache the node wants, which every slot
+	// prepared after it gets; TidyCache tidies the folder to match it
+	// now, if every slot is idle, as Reset and Ready do once they are;
+	// Tidied returns the latest tidy's report, once; and CacheFound
+	// reports whether the machine holds a cache folder (#381).
+	WantCache(w node.ApplyCache)
+	TidyCache(ctx context.Context) error
+	Tidied() (node.CacheTidied, bool)
+	CacheFound() bool
+	// ReadyDesktop readies slot n as the desktop slot, for runners that
+	// run as account in its own session; Answer tells the desktop job a
+	// runner holds whether it may run; and Console names the account
+	// signed in at the console, or "" for nobody (ADR 0022).
+	ReadyDesktop(ctx context.Context, n int, account string) node.Event
+	Answer(ctx context.Context, n int, runner string, approve bool) error
+	Console(ctx context.Context) (string, error)
+	// SetAuthorized keeps the node's list of authorized users, which
+	// every runner started after it gets, and writes it where every
+	// slot's job-started hook reads it (ADR 0021).
+	SetAuthorized(list authorized.List) error
 }
 
 // Installs is what the OS needs of the runner application's installs,
@@ -80,6 +101,10 @@ type Config struct {
 	// before each slot is prepared (winsac.Read), or is nil to leave it
 	// unread. Elsewhere it's nil.
 	SmartAppControl func() (winsac.State, error)
+	// ConsoleEvery is how often the OS asks who's signed in at the
+	// console, which a desktop slot needs (ADR 0022), or zero for
+	// DefaultConsoleEvery.
+	ConsoleEvery time.Duration
 	// FullDiskAccess, on macOS only, reports whether the agent has Full
 	// Disk Access before each slot is prepared (macfda.Read), or is nil
 	// to leave it unasked. Elsewhere it's nil.
@@ -95,7 +120,10 @@ const (
 	DefaultPoll        = 250 * time.Millisecond
 	DefaultWorkerPoll  = 100 * time.Millisecond
 	DefaultSurveyEvery = 24 * time.Hour
-	waitRetry          = 5 * time.Second
+	// DefaultConsoleEvery is how often the OS asks who's signed in at the
+	// console.
+	DefaultConsoleEvery = 2 * time.Second
+	waitRetry           = 5 * time.Second
 )
 
 // An OS carries out a node's effects on its machine. It's an agent.OS.
@@ -111,6 +139,7 @@ type OS struct {
 	slots    map[int]*queue
 	installs queue
 	budgets  queue
+	caches   queue
 	// installed are the versions installed that the node may use, and
 	// installing those whose install is under way, each with a channel
 	// closed when it ends. failed is the latest install that failed, and
@@ -121,6 +150,11 @@ type OS struct {
 	installing map[string]chan struct{}
 	failed     node.InstallFailed
 	wipes      int
+	// authorizing is held while the slots are given a list of authorized
+	// users, and authorizedGen counts the lists given, so a retry of an
+	// older one never overwrites a newer.
+	authorizing   sync.Mutex
+	authorizedGen int
 	// reporting is held while an install's result is reported, so that a
 	// wipe carried out meanwhile waits for it: once Carry has taken the
 	// wipe, nothing more of the wiped node's installs is reported. The
@@ -142,6 +176,9 @@ func New(ctx context.Context, c Config) *OS {
 	}
 	if c.WorkerPoll == 0 {
 		c.WorkerPoll = DefaultWorkerPoll
+	}
+	if c.ConsoleEvery == 0 {
+		c.ConsoleEvery = DefaultConsoleEvery
 	}
 	log := c.Log
 	if log == nil {
@@ -190,7 +227,12 @@ func (o *OS) Find(ctx context.Context, report func(node.Event)) (agent.Found, er
 		o.installed[v] = true
 	}
 	o.mu.Unlock()
-	found := agent.Found{Alive: alive, Installs: installs}
+	console, err := o.c.Slots.Console(ctx)
+	if err != nil {
+		o.log.Warn("couldn't tell who's signed in at the console", "err", scrubbed(err))
+	}
+	o.tasks.Go(func() { o.watchConsole(console, report) })
+	found := agent.Found{Alive: alive, Installs: installs, Cache: o.c.Slots.CacheFound(), Console: console}
 	for _, n := range slices.Sorted(maps.Keys(recorded)) {
 		runner := recorded[n]
 		if slices.Contains(alive, runner) {
@@ -214,11 +256,51 @@ func (o *OS) Find(ctx context.Context, report func(node.Event)) (agent.Found, er
 	return found, nil
 }
 
+// setAuthorized has the slots keep list and write it where their
+// job-started hook reads it (ADR 0021). A write that fails, as when a
+// file in a slot's folder can't be replaced, would leave the old list in
+// force, so it's tried again, backing off, until it succeeds, the agent
+// stops, or a newer list takes its place.
+func (o *OS) setAuthorized(list authorized.List) {
+	o.authorizing.Lock()
+	o.authorizedGen++
+	gen := o.authorizedGen
+	err := o.c.Slots.SetAuthorized(list)
+	o.authorizing.Unlock()
+	if err == nil {
+		return
+	}
+	o.log.Error("couldn't write the list of authorized users where the slots' hook reads it; trying again", "err", scrubbed(err))
+	o.tasks.Go(func() {
+		for wait := time.Second; ; wait = min(2*wait, time.Minute) {
+			select {
+			case <-o.ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			o.authorizing.Lock()
+			if o.authorizedGen != gen {
+				o.authorizing.Unlock()
+				return
+			}
+			err := o.c.Slots.SetAuthorized(list)
+			o.authorizing.Unlock()
+			if err == nil {
+				o.log.Info("wrote the list of authorized users where the slots' hook reads it")
+				return
+			}
+			o.log.Warn("couldn't write the list of authorized users where the slots' hook reads it; trying again", "err", scrubbed(err))
+		}
+	})
+}
+
 // Carry starts carrying out effect, and reports what comes of it.
 func (o *OS) Carry(effect any, report func(node.Event)) {
 	switch e := effect.(type) {
 	case node.PrepareSlot:
-		o.slot(e.Slot, func() { o.prepare(e.Slot, report) })
+		o.slot(e.Slot, func() { o.prepare(e.Slot, e.Desktop, report) })
+	case node.AnswerDesktopJob:
+		o.slot(e.Slot, func() { o.answer(e, time.Second, false) })
 	case agent.Listen:
 		o.slot(e.Slot, func() { o.start(e, report) })
 	case node.Interrupt:
@@ -238,6 +320,7 @@ func (o *OS) Carry(effect any, report func(node.Event)) {
 			for _, ev := range o.c.Slots.Reset(o.ctx, e.Slot) {
 				report(ev)
 			}
+			o.tidied(report)
 		})
 	case node.DeleteSlot:
 		o.slot(e.Slot, func() { report(o.c.Slots.DeleteSlot(o.ctx, e.Slot)) })
@@ -249,6 +332,14 @@ func (o *OS) Carry(effect any, report func(node.Event)) {
 				o.log.Warn("couldn't hold the slots to the node's budget", "memory", e.Memory, "cpus", e.CPUs, "err", scrubbed(err))
 			}
 		})
+	case node.SetAuthorized:
+		// At once, so the runners started after it get it, and a job
+		// starting now reads it.
+		o.setAuthorized(authorized.List{Owner: e.Owner, Logins: e.Logins})
+	case node.ApplyCache:
+		// At once, so the slots prepared after it get it.
+		o.c.Slots.WantCache(e)
+		o.tidy(report)
 	case node.DeleteInstall:
 		o.mu.Lock()
 		delete(o.installed, e.Version)
@@ -283,8 +374,37 @@ func (o *OS) Carry(effect any, report func(node.Event)) {
 				o.delete(v)
 			}
 		})
+		// The wiped node's cache goes too, once every slot is idle, as
+		// they are once the removal has deleted them. Nothing reports it.
+		o.c.Slots.WantCache(node.ApplyCache{})
+		o.enqueue(&o.caches, func() {
+			if err := o.c.Slots.TidyCache(o.ctx); err != nil {
+				o.log.Warn("couldn't delete the wiped node's cache", "err", scrubbed(err))
+			}
+			o.c.Slots.Tidied()
+		})
 	default:
 		o.log.Error("an effect the OS doesn't carry out", "effect", fmt.Sprintf("%T", effect))
+	}
+}
+
+// tidy tidies the cache's folder to match the latest ApplyCache, if
+// every slot is idle, and reports how it went. Otherwise the next slot's
+// reset that leaves every slot idle does.
+func (o *OS) tidy(report func(node.Event)) {
+	o.enqueue(&o.caches, func() {
+		if err := o.c.Slots.TidyCache(o.ctx); err != nil {
+			o.log.Warn("the service account's clean failed while tidying the cache", "err", scrubbed(err))
+		}
+		o.tidied(report)
+	})
+}
+
+// tidied reports the latest tidy of the cache's folder, if there's been
+// one since the last report.
+func (o *OS) tidied(report func(node.Event)) {
+	if r, ok := o.c.Slots.Tidied(); ok {
+		report(r)
 	}
 }
 
@@ -305,15 +425,21 @@ func (o *OS) slot(n int, job func()) {
 // (blocked); then the service account's check, its clean if it's due
 // and the exposure check, then an install of the runner application to
 // start from. A preparation the OS's stop cut short reports nothing.
-func (o *OS) prepare(n int, report func(node.Event)) {
+func (o *OS) prepare(n int, desktop string, report func(node.Event)) {
 	if r := o.blocked(); r != 0 {
 		report(node.PrepareFailed{Slot: n, Reason: r})
 		return
 	}
-	e := o.c.Slots.Ready(o.ctx, n)
+	var e node.Event
+	if desktop != "" {
+		e = o.c.Slots.ReadyDesktop(o.ctx, n, desktop)
+	} else {
+		e = o.c.Slots.Ready(o.ctx, n)
+	}
 	if o.ctx.Err() != nil {
 		return
 	}
+	o.tidied(report)
 	if _, ok := e.(node.Prepared); !ok {
 		report(e)
 		return
@@ -423,7 +549,7 @@ func (o *OS) start(e agent.Listen, report func(node.Event)) {
 		failed(reason, err)
 		return
 	}
-	if err := o.c.Slots.Start(o.ctx, e.Slot, e.Runner, e.JITConfig); err != nil {
+	if err := o.c.Slots.Start(o.ctx, e.Slot, e.Runner, e.JITConfig, e.Containers, e.Desktop); err != nil {
 		failed(node.SlotCantStart, err)
 		return
 	}
@@ -562,6 +688,63 @@ func (o *OS) keep(runner, path string) {
 // survey runs Survey now and every SurveyEvery after, until the OS
 // stops. A survey that fails is logged: the slots fail closed until one
 // succeeds, and each slot readied meanwhile surveys again.
+// answerRetry is how long the OS waits before it tries again to answer a
+// desktop job, the longest it waits between tries: the job waits for the
+// answer, and its notice is gone once the node has given one.
+const answerRetry = 30 * time.Second
+
+// answer tells the desktop job e names its answer, in the slot's queue,
+// so that no attempt meets a reset or a later runner's answer halfway.
+// If the slot can't write it, it queues another attempt, after a wait that
+// doubles up to answerRetry, until the slot has it, or holds no such job,
+// as once its runner has ended, or the OS stops. The first failure is
+// logged.
+func (o *OS) answer(e node.AnswerDesktopJob, wait time.Duration, logged bool) {
+	err := o.c.Slots.Answer(o.ctx, e.Slot, e.Runner, e.Approve)
+	if err == nil || errors.Is(err, slot.ErrNoSuchJob) || o.ctx.Err() != nil {
+		return
+	}
+	if !logged {
+		o.log.Warn("couldn't answer a desktop job; trying again", "slot", e.Slot, "runner", e.Runner, "approve", e.Approve, "err", scrubbed(err))
+	}
+	o.tasks.Go(func() {
+		select {
+		case <-time.After(wait):
+			o.slot(e.Slot, func() { o.answer(e, min(2*wait, answerRetry), true) })
+		case <-o.ctx.Done():
+		}
+	})
+}
+
+// watchConsole reports who's signed in at the console whenever it
+// changes from last, asking every ConsoleEvery, until the OS stops. A
+// question that fails is logged once until one is answered, and changes
+// nothing.
+func (o *OS) watchConsole(last string, report func(node.Event)) {
+	tick := time.NewTicker(o.c.ConsoleEvery)
+	defer tick.Stop()
+	failing := false
+	for {
+		select {
+		case <-tick.C:
+		case <-o.ctx.Done():
+			return
+		}
+		now, err := o.c.Slots.Console(o.ctx)
+		switch {
+		case err != nil && !failing && o.ctx.Err() == nil:
+			o.log.Warn("couldn't tell who's signed in at the console", "err", scrubbed(err))
+			failing = true
+		case err != nil:
+		case now != last:
+			failing, last = false, now
+			report(node.Console{Account: now})
+		default:
+			failing = false
+		}
+	}
+}
+
 func (o *OS) survey() {
 	tick := time.NewTicker(o.c.SurveyEvery)
 	defer tick.Stop()

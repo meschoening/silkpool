@@ -53,14 +53,21 @@ type Request struct {
 	// "version".
 	Version string `json:"version"`
 	// ID is a code's or a node's ID, or a removal's command ID.
-	ID       string   `json:"id,omitempty"`
-	Name     string   `json:"name,omitempty"`
-	To       string   `json:"to,omitempty"`
-	Target   string   `json:"target,omitempty"`
+	ID     string `json:"id,omitempty"`
+	Name   string `json:"name,omitempty"`
+	To     string `json:"to,omitempty"`
+	Target string `json:"target,omitempty"`
+	// Slots are the slots node.set-target names, or nil for every slot.
+	Slots    *string  `json:"slots,omitempty"`
 	Labels   []string `json:"labels,omitempty"`
 	Label    string   `json:"label,omitempty"`
 	URL      string   `json:"url,omitempty"`
 	Reassign bool     `json:"reassign,omitempty"`
+	// Connection is the account of the GitHub connection whose
+	// authorized users authorized.add and authorized.remove change, or
+	// empty for the Hub's only one, and Logins the GitHub logins.
+	Connection string   `json:"connection,omitempty"`
+	Logins     []string `json:"logins,omitempty"`
 }
 
 // An Error is a failure on the socket: a stable code, and its message.
@@ -240,7 +247,7 @@ func (s *Server) do(ctx context.Context, from node.Origin, req Request) (any, er
 	case "node.rename":
 		return o.Rename(ctx, from, req.Name, req.To)
 	case "node.set-target":
-		return o.SetTarget(ctx, from, req.Name, req.Target)
+		return o.SetTarget(ctx, from, req.Name, req.Target, req.Slots)
 	case "node.label.add":
 		return o.AddLabels(ctx, from, req.Name, req.Labels)
 	case "node.label.remove":
@@ -249,6 +256,8 @@ func (s *Server) do(ctx context.Context, from node.Origin, req Request) (any, er
 		return o.RemoveNode(ctx, from, req.Name, req.ID)
 	case "target.list":
 		return o.Targets(ctx)
+	case "jobs":
+		return o.Jobs(ctx)
 	case "target.available":
 		return o.Available(ctx)
 	case "target.add":
@@ -265,6 +274,15 @@ func (s *Server) do(ctx context.Context, from node.Origin, req Request) (any, er
 		return o.SetupCode(ctx, from, req.Reassign)
 	case "set-url":
 		return o.SetURL(ctx, from, req.URL)
+	case "authorized":
+		cs, err := o.Authorized(ctx)
+		return struct {
+			Connections []hubops.AuthorizedUsers `json:"connections"`
+		}{cs}, err
+	case "authorized.add":
+		return o.AddAuthorized(ctx, from, req.Connection, req.Logins)
+	case "authorized.remove":
+		return o.RemoveAuthorized(ctx, from, req.Connection, req.Logins)
 	}
 	return nil, &Error{Code: CodeBadRequest, Message: fmt.Sprintf("%q isn't an operation the Hub has", req.Op)}
 }

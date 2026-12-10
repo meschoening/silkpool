@@ -18,6 +18,7 @@ package hubstore
 
 import (
 	"crypto/sha256"
+	"fmt"
 	"time"
 
 	"github.com/meschoening/silkpool/internal/github"
@@ -148,6 +149,12 @@ type Connection struct {
 	// secret, files in the Hub's state folder: the database holds no
 	// secret.
 	KeyFile, SecretFile string
+	// Authorized are the GitHub logins whose jobs the nodes serving the
+	// connection's targets run (ADR 0021): at first its owner, the
+	// account's login for a personal account, and the operator's for an
+	// organization. It's nil for an organization's connection added
+	// before the operator signed in, until they do.
+	Authorized []string
 }
 
 // A Kind is the kind of account a connection serves.
@@ -200,10 +207,33 @@ type SetSettings struct {
 }
 
 // PutConnection adds a connection, or replaces the one with its account,
-// from Origin. A connection added is written.
+// from Origin. A connection added is written. One that carries no list
+// of authorized users keeps the one it replaces, or, if it's new, starts
+// with its owner's: the account's login for a personal account, and for
+// an organization's, Origin's login, if it has one, or else the next
+// operator to sign in.
 type PutConnection struct {
 	Connection Connection
 	Origin     node.Origin
+}
+
+// SetAuthorized makes Logins the list of authorized users of the
+// connection to Account, from Origin, and sends it to every node that
+// serves one of its targets (ADR 0021). It's written, unless it changes
+// nothing. The caller normalizes the list (authorized.Normalize), which
+// is never empty. A connection the Hub doesn't hold is refused.
+type SetAuthorized struct {
+	Account string
+	Logins  []string
+	Origin  node.Origin
+}
+
+// UnknownConnection refuses a change to a GitHub connection the Hub
+// doesn't hold.
+type UnknownConnection struct{ Account string }
+
+func (e UnknownConnection) Error() string {
+	return fmt.Sprintf("the Hub has no GitHub connection to %s", e.Account)
 }
 
 // PutTarget adds a target, or replaces the one with its key, from

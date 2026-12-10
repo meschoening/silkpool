@@ -31,6 +31,7 @@ package pool
 
 import (
 	"crypto/sha256"
+	"slices"
 	"time"
 
 	"github.com/meschoening/silkpool/internal/node"
@@ -87,6 +88,46 @@ type Target struct {
 	// Lost is when the target became a lost target, or zero while the Hub
 	// can see it on GitHub.
 	Lost time.Time
+	// Authorized is the list of authorized users of the target's GitHub
+	// connection (ADR 0021), which its nodes enforce, or nil if it has
+	// none. The Hub's store keeps it, with the connection.
+	Authorized []string
+}
+
+// A SlotTarget gives some of a node's slots a target other than the
+// node's own.
+type SlotTarget struct {
+	Slots  node.SlotSet
+	Target string
+}
+
+// TargetOf returns the target slot number slot of n registers its
+// runners in: the one its SlotTargets give it, or else n's.
+func (n Node) TargetOf(slot int) string {
+	for _, t := range n.SlotTargets {
+		if t.Slots.Has(slot) {
+			return t.Target
+		}
+	}
+	return n.Target
+}
+
+// Targets returns every target n has: its own, if any, then those its
+// SlotTargets give, in their order.
+func (n Node) Targets() []string {
+	var out []string
+	if n.Target != "" {
+		out = append(out, n.Target)
+	}
+	for _, t := range n.SlotTargets {
+		out = append(out, t.Target)
+	}
+	return out
+}
+
+// Uses reports whether n has the target key, as its own or a slot's.
+func (n Node) Uses(key string) bool {
+	return slices.Contains(n.Targets(), key)
 }
 
 // A Code is an enrollment code. Holding it is the approval for one
@@ -125,8 +166,14 @@ type Node struct {
 	// tombstone keeps it.
 	Key string
 	// Target names the node's target, a Hub-owned setting, or is empty
-	// if it has none.
+	// if it has none. It's the target of every slot SlotTargets don't
+	// name.
 	Target string
+	// SlotTargets give some of the node's slots a target of their own, a
+	// Hub-owned setting: each a target other than Target, holding at
+	// least one slot, with no slot in two, in the order of their lowest
+	// slot. Every target of a node has one owner (ADR 0005).
+	SlotTargets []SlotTarget
 	// Connected reports that the node holds a live, authenticated
 	// connection. A node that isn't connected shows as Last known, and
 	// the Hub sends it nothing.

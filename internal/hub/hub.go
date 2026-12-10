@@ -12,8 +12,10 @@
 //
 // Run also polls GitHub for what the cores leave to the Hub's loop: the
 // comparison of stale registrations with each target's runners, every
-// ListEvery, and whether the Hub can still see its targets, every
-// CheckTargetsEvery. Both run at start too. The cores ask for every other call
+// ListEvery, whether the Hub can still see its targets, every
+// CheckTargetsEvery, and the jobs waiting in its targets, every JobsEvery
+// or as their budget allows (jobs.go), which it keeps in memory only.
+// All run at start too. The cores ask for every other call
 // themselves, the runner version's hourly check included.
 //
 // Handler serves the agents: the WebSocket at wire.ConnectPath, and the
@@ -45,7 +47,8 @@ import (
 
 // GitHub carries out the Hub's GitHub work: registration's
 // GenerateJITConfig and DeleteRunner, runnerapp's CheckDownloads and
-// FetchLatest, and the Hub's own polls, ListRunners and CheckTargets.
+// FetchLatest, and the Hub's own polls, ListRunners, CheckTargets and
+// ReadJobs, whose JobsRead the Hub keeps rather than applies.
 // The Hub calls Carry on a goroutine of its own for each, with its state
 // as of the commit that asked for the work, which Carry must treat as
 // read-only. It applies the events Carry returns, in order: for a JIT
@@ -138,6 +141,14 @@ type Hub struct {
 	// listing and checking hold the polls that are out: the targets
 	// being listed, and the connections whose targets are being checked.
 	listing, checking map[string]bool
+	// The waiting jobs (jobs.go): each target's, by its key; for each
+	// connection, by its account, whether a read is out, when the last
+	// began, and when the next is due; and what ReadJobsNow waits for,
+	// a read once more after the one out, and the reads' waiters.
+	waiting                map[string]TargetJobs
+	readingJobs, jobsAgain map[string]bool
+	jobsBegan, nextJobs    map[string]time.Time
+	jobsKept               map[string][]chan struct{}
 	// enrolling is the enrollment being applied, which its effects
 	// answer.
 	enrolling *enrollment
@@ -162,14 +173,20 @@ func New(s *hubstore.Store, c Config) *Hub {
 	}
 	return &Hub{
 		store: s, c: c, log: log,
-		jobs:     make(chan func()),
-		running:  make(chan struct{}),
-		done:     make(chan struct{}),
-		links:    map[string]*link{},
-		jit:      map[string]secret.Value{},
-		listing:  map[string]bool{},
-		checking: map[string]bool{},
-		asks:     map[string]*ask{},
+		jobs:        make(chan func()),
+		running:     make(chan struct{}),
+		done:        make(chan struct{}),
+		links:       map[string]*link{},
+		jit:         map[string]secret.Value{},
+		listing:     map[string]bool{},
+		checking:    map[string]bool{},
+		asks:        map[string]*ask{},
+		waiting:     map[string]TargetJobs{},
+		readingJobs: map[string]bool{},
+		jobsAgain:   map[string]bool{},
+		jobsBegan:   map[string]time.Time{},
+		nextJobs:    map[string]time.Time{},
+		jobsKept:    map[string][]chan struct{}{},
 	}
 }
 
@@ -181,12 +198,13 @@ func (h *Hub) Run(ctx context.Context) error {
 	h.ctx = ctx
 	h.wake = time.NewTimer(time.Hour)
 	h.wake.Stop()
-	list, check := time.NewTicker(ListEvery), time.NewTicker(CheckTargetsEvery)
+	list, check, jobs := time.NewTicker(ListEvery), time.NewTicker(CheckTargetsEvery), time.NewTicker(JobsCheck)
 	defer func() {
 		cancel()
 		h.wake.Stop()
 		list.Stop()
 		check.Stop()
+		jobs.Stop()
 		for _, l := range h.links {
 			l.conn.Close()
 		}
@@ -197,6 +215,7 @@ func (h *Hub) Run(ctx context.Context) error {
 	close(h.running)
 	h.checkTargets()
 	h.compare()
+	h.readJobs()
 	for h.err == nil {
 		select {
 		case <-ctx.Done():
@@ -209,6 +228,8 @@ func (h *Hub) Run(ctx context.Context) error {
 			h.compare()
 		case <-check.C:
 			h.checkTargets()
+		case <-jobs.C:
+			h.readJobs()
 		}
 	}
 	return h.err
@@ -339,7 +360,7 @@ func (h *Hub) carry(eff hubstore.Effect) {
 			h.send(eff.Node, node.GrantFailed{Slot: eff.Slot, Reason: node.GitHubUnavailable, Detail: "the Hub lost the runner's JIT config"})
 			return
 		}
-		h.send(eff.Node, wire.Granted{Slot: eff.Slot, Runner: eff.Runner, JITConfig: config})
+		h.send(eff.Node, wire.Granted{Slot: eff.Slot, Runner: eff.Runner, JITConfig: config, Desktop: eff.Desktop})
 	case registration.GrantFailed:
 		h.send(eff.Node, node.GrantFailed{Slot: eff.Slot, Reason: eff.Reason, Detail: eff.Detail})
 	case registration.Retired:
@@ -390,6 +411,18 @@ func (h *Hub) github(work hubstore.Effect) {
 				}
 			case CheckTargets:
 				delete(h.checking, w.Account)
+			case ReadJobs:
+				// What came of it is kept, not applied: it's GitHub's, not
+				// the Hub's. Without an answer, as once ctx has ended, the
+				// read is no longer out.
+				read := JobsRead{Account: w.Account}
+				for _, e := range events {
+					if r, ok := e.(JobsRead); ok {
+						read = r
+					}
+				}
+				h.keepJobs(read)
+				return
 			}
 			for _, e := range events {
 				if m, ok := e.(Minted); ok {

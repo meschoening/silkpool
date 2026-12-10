@@ -106,7 +106,16 @@ type Failed struct {
 
 // Targets lists the Hub's targets, in the order they were added. An
 // organization target's group is read from GitHub.
-func (o *Ops) Targets(ctx context.Context) (TargetList, error) {
+func (o *Ops) Targets(ctx context.Context) (TargetList, error) { return o.targets(ctx, true) }
+
+// TargetsHeld lists the Hub's targets as Targets does, but reads nothing
+// from GitHub, so an organization target has no Group, for a page that
+// renders them again every second.
+func (o *Ops) TargetsHeld(ctx context.Context) (TargetList, error) { return o.targets(ctx, false) }
+
+// targets lists the Hub's targets, reading each organization target's
+// group from GitHub if read.
+func (o *Ops) targets(ctx context.Context, read bool) (TargetList, error) {
 	h, err := o.state(ctx)
 	if err != nil {
 		return TargetList{}, err
@@ -114,7 +123,7 @@ func (o *Ops) Targets(ctx context.Context) (TargetList, error) {
 	out := TargetList{Targets: []Target{}, PoolLabel: h.Settings.PoolLabel}
 	for _, t := range h.Targets {
 		tg := targetOf(h, t)
-		if tg.Kind == Organization {
+		if tg.Kind == Organization && read {
 			c, _ := connection(h, t.Connection)
 			if g, err := o.c.GitHub.Group(ctx, c, t.GitHub); err != nil {
 				tg.GroupFailed = fmt.Sprintf("GitHub didn't read the runner group: %v", err)
@@ -397,13 +406,19 @@ func targetOf(h hubstore.Hub, t hubstore.Target) Target {
 	}
 	var platforms []string
 	for _, n := range h.Pool.Nodes {
-		if n.Target != t.Key || !n.Removed.IsZero() {
+		if !n.Uses(t.Key) || !n.Removed.IsZero() {
 			continue
 		}
 		out.Nodes = append(out.Nodes, n.Name)
 		if osName, arch := osArch(n.Platform); osName != "" && !slices.Contains(platforms, osName+" "+arch) {
 			platforms = append(platforms, osName+" "+arch)
 			out.RunsOn = append(out.RunsOn, fmt.Sprintf("runs-on: [%s, %s, %s]", h.Settings.PoolLabel, osName, arch))
+		}
+	}
+	// A desktop slot that registers in t offers its own line (ADR 0022).
+	for _, n := range h.Pool.Nodes {
+		if l := desktopRunsOn(h, n); l != "" && n.Removed.IsZero() && n.TargetOf(node.DesktopSlot) == t.Key && !slices.Contains(out.RunsOn, l) {
+			out.RunsOn = append(out.RunsOn, l)
 		}
 	}
 	return out

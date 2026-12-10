@@ -57,6 +57,16 @@ const (
 	// or the node wants the slot again, when the hit shows as the slot's
 	// failure instead.
 	NoticeSlotExposed
+	// NoticeDesktopJob: a desktop job waits for the operator to approve
+	// or deny it before its first step (ADR 0022). It's a condition,
+	// which clears once the job is answered or its runner ends. Detail is
+	// the job's name.
+	NoticeDesktopJob
+	// NoticeDesktopLeftovers: a desktop job left something where the
+	// reset can't tell the job's from the account's own, such as a new
+	// LaunchAgent, which Detail names, one a line. It's about something
+	// that happened.
+	NoticeDesktopLeftovers
 )
 
 func (k NoticeKind) String() string {
@@ -67,13 +77,17 @@ func (k NoticeKind) String() string {
 		return "couldn't update the runner application"
 	case NoticeSlotExposed:
 		return "slot exposed"
+	case NoticeDesktopJob:
+		return "desktop job waiting"
+	case NoticeDesktopLeftovers:
+		return "desktop job left something"
 	}
 	return fmt.Sprintf("NoticeKind(%d)", int(k))
 }
 
 // Condition reports whether a notice of kind k is about a condition, so
 // it can't be dismissed.
-func (k NoticeKind) Condition() bool { return k != NoticeInterruptedJob }
+func (k NoticeKind) Condition() bool { return k != NoticeInterruptedJob && k != NoticeDesktopLeftovers }
 
 // NoticeRaised records that the node raised a notice.
 type NoticeRaised struct{ Notice Notice }
@@ -98,6 +112,9 @@ func (n Node) conditions() []Notice {
 	for _, s := range n.Slots {
 		if s.Failure.Reason == SlotExposed && !n.wants(s) {
 			notices = append(notices, Notice{Kind: NoticeSlotExposed, Slot: s.Number, Detail: s.Failure.Detail})
+		}
+		if s.Phase == Hosting && s.Runner.Approval == Waiting {
+			notices = append(notices, Notice{Kind: NoticeDesktopJob, Slot: s.Number, Detail: s.Runner.Job})
 		}
 	}
 	return notices

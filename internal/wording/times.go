@@ -16,7 +16,9 @@ type Clock struct {
 	Now time.Time
 	// Zone is the zone times print in.
 	Zone *time.Location
-	// Own is the machine's own zone, by its IANA name.
+	// Own is the machine's own zone, by its IANA name, or "" where the
+	// reader's isn't known, as the Hub's history has it, so every time
+	// names its zone.
 	Own string
 }
 

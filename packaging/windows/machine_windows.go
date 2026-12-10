@@ -128,7 +128,30 @@ func (Local) Remove(path string) error {
 
 // RemoveAll fails with ErrInUse while Windows holds a file in the
 // folder, or the folder itself, as a running program's current folder.
-func (Local) RemoveAll(path string) error { return inUse(os.RemoveAll(path)) }
+// What Go's own can't delete it tries again with the backup and restore
+// privileges an administrator and LocalSystem hold
+// (winexposure.RemoveAll): a job may have shut everyone else out of what
+// it left in the node's cache, Root\cache (#381).
+// FolderID names the folder at path by its volume and file index
+// (winexposure.FolderID).
+func (Local) FolderID(path string) (string, error) { return winexposure.FolderID(path) }
+
+// RemoveFolderIf deletes path, an empty folder, if it's the one id names
+// (winexposure.RemoveFolderIf).
+func (Local) RemoveFolderIf(path, id string) error {
+	if err := winexposure.RemoveFolderIf(path, id); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (Local) RemoveAll(path string) error {
+	err := os.RemoveAll(path)
+	if err != nil && winexposure.RemoveAll(path) == nil {
+		return nil
+	}
+	return inUse(err)
+}
 
 // inUse wraps err with ErrInUse where Windows refused because it holds
 // the file: a running program can't be deleted or replaced, though it

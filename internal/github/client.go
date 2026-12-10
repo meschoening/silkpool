@@ -357,6 +357,7 @@ func (c *Client) call(ctx context.Context, auth secret.Value, method, path strin
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	count(ctx)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, &Error{Op: op, Message: noAnswer(err)}

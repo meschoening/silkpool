@@ -20,11 +20,15 @@ const SurveyEvery = 24 * time.Hour
 // before the clean: it checks the service account and makes the slot's
 // folders; unless a survey of the account no older than SurveyEvery is
 // saved, it surveys the shared places, as after the Mac enrolls; it runs
-// the account-wide clean if it's due, whose sweep needs that survey;
-// and then the machine's exposure check (Check). Any failure but a hit
-// is SlotCantStart: the slot can't be vouched for.
+// the account-wide clean if it's due, whose sweep needs that survey; it
+// readies the cache's folder (cacheFirst); and then the machine's
+// exposure check (Check). Any failure but a hit is SlotCantStart: the
+// slot can't be vouched for.
 func (s *Slots) Ready(ctx context.Context, n int) node.Event {
-	err := s.prepare(ctx, n)
+	err := s.notDesktop(n)
+	if err == nil {
+		err = s.prepare(ctx, n)
+	}
 	var a ServiceAccount
 	if err == nil {
 		a, err = s.Account(ctx)
@@ -34,6 +38,9 @@ func (s *Slots) Ready(ctx context.Context, n int) node.Event {
 	}
 	if err == nil {
 		err = s.cleanFirst(ctx)
+	}
+	if err == nil {
+		err = s.cacheReady(ctx, n)
 	}
 	if err == nil {
 		err = s.Check(ctx, a)
@@ -78,11 +85,6 @@ func (s *Slots) Resurvey(ctx context.Context) error {
 	defer s.surveying.Unlock()
 	return s.Survey(ctx, a)
 }
-
-// Owner returns the service account's UID and GID, once its record
-// proves it's the one Silkpool made (Account), which a runner root's
-// clones of its install are given.
-func (s *Slots) Owner(ctx context.Context) (uid, gid int, err error) { return s.ids(ctx) }
 
 // SetBudget refuses every budget: launchd can't hold a Mac's slots to
 // one, and the node never asks for one on a Mac (node.ErrNoBudget).

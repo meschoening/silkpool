@@ -46,9 +46,11 @@ type Entry struct {
 type Filter int
 
 const (
-	// FilterCommands: applied commands, and removals started.
+	// FilterCommands: the commands people sent that a node applied, and
+	// removals started. An auto-resume isn't one: no one sent it, so
+	// of Activity's filters only All shows it.
 	FilterCommands Filter = iota + 1
-	// FilterJobs: jobs.
+	// FilterJobs: jobs, and desktop jobs' approvals.
 	FilterJobs
 	// FilterProblems: Degraded episodes, their ends, notices raised,
 	// runner versions refused, and connections refused.
@@ -77,13 +79,18 @@ func (f Filter) String() string {
 	return fmt.Sprintf("Filter(%d)", int(f))
 }
 
-// Filter returns the Activity filter e is under, or 0 if what e records
-// isn't one of history's kinds.
+// Filter returns the Activity filter e is under, or 0 for an entry only
+// All shows: an auto-resume, or what isn't one of history's kinds.
 func (e Entry) Filter() Filter {
-	switch e.What.(type) {
-	case node.AppliedCommand, RemovalStarted:
+	switch c := e.What.(type) {
+	case node.AppliedCommand:
+		if c.Origin.Surface == node.AutoResume {
+			return 0
+		}
 		return FilterCommands
-	case node.Job:
+	case RemovalStarted:
+		return FilterCommands
+	case node.Job, node.DesktopJobAnswered:
 		return FilterJobs
 	case node.DegradedBegan, node.DegradedEnded, node.NoticeRaised, node.RunnerVersionRefused, ConnectionRefused:
 		return FilterProblems
@@ -91,7 +98,7 @@ func (e Entry) Filter() Filter {
 		return FilterConnections
 	case Enrollment, Tombstoned, LostTarget, RegainedTarget, RunnerVersionChanged,
 		CodeMade, CodeRevoked, AddedTarget, RemovedTarget, Renamed, Retargeted,
-		LabelsChanged, PoolLabelChanged, GitHubConnectionAdded, KeepHistoryChanged:
+		LabelsChanged, PoolLabelChanged, GitHubConnectionAdded, AuthorizedUsersSet, KeepHistoryChanged:
 		return FilterSettings
 	}
 	return 0

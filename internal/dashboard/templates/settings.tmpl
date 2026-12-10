@@ -1,4 +1,4 @@
-{{/* Settings: the GitHub connections, each with its account, kind, App and installation, and Install until it's installed; "Add a GitHub connection…", open at the account or at the App's manifest; then "Keep history for N days"; then the Hub. A refusal shows where its form is. */}}
+{{/* Settings: the GitHub connections, each with its account, kind, App and installation, and Install until it's installed, then its authorized users, each with × to remove them, and a form to add more, with its refusal; "Add a GitHub connection…", open at the account or at the App's manifest; then "Keep history for N days"; then the Hub. A refusal shows where its form is. */}}
 {{define "main"}}<div class="page">
 <div class="head"><div><h1 class="h1">Settings</h1></div></div>
 <div class="wide">
@@ -16,6 +16,16 @@
 {{- end}}
 <div class="btns"><a class="btn is-primary" href="{{.InstallLink}}">Install on GitHub ↗</a></div>
 {{- end}}
+{{- $account := .Account}}
+<div class="users">
+<div class="btns labels"><span class="meta">Authorized users</span>
+{{- range .Authorized}}<form class="mark is-own" method="post" action="/settings/authorized/remove"><input type="hidden" name="connection" value="{{$account}}"><input type="hidden" name="login" value="{{.}}">{{.}}<button class="lnk" aria-label="Remove {{.}}">×</button></form>
+{{- else}}<span>None yet, so its nodes take no jobs.</span>{{end}}</div>
+<form class="btns" method="post" action="/settings/authorized"><input type="hidden" name="connection" value="{{.Account}}"><input class="inp" name="logins" value="{{.Draft}}" placeholder="GitHub login" aria-label="Add authorized users of {{.Account}}" required autocomplete="off" spellcheck="false"><button class="btn is-sm">Add</button></form>
+{{- with .Refusal}}
+<p class="amber" role="alert">{{.}}</p>
+{{- end}}
+</div>
 </li>
 {{- end}}
 </ul>
@@ -45,6 +55,7 @@
 </div>
 {{- end}}
 <p class="meta">Each connection is a private GitHub App, installed only on the account that owns it: your personal account, or one organization.</p>
+<p class="meta">The nodes serving a connection's targets run a job only if whoever started it, and a pull request's author, are its authorized users. A change applies from each node's next job.</p>
 <h2 class="h2 sec">History</h2>
 <form class="adder" method="post" action="/settings/history" novalidate>
 <div class="opts">

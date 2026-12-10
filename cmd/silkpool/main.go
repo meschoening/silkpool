@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"syscall"
 
+	"github.com/meschoening/silkpool/internal/authorized"
 	"github.com/meschoening/silkpool/internal/cli"
 	"github.com/meschoening/silkpool/internal/control"
 	"github.com/meschoening/silkpool/internal/terminal"
@@ -22,7 +23,14 @@ import (
 
 // modes are the hidden modes, by their first argument, that only the OS
 // runs. Each OS's file adds the ones it has.
-var modes = map[string]func(ctx context.Context, args []string) int{}
+var modes = map[string]func(ctx context.Context, args []string) int{
+	// The job-started hook, which the runner runs as the slot's account
+	// before any step of a job (ADR 0021), with a desktop job's wait for
+	// its approval (ADR 0022).
+	authorized.Mode: func(ctx context.Context, args []string) int {
+		return jobStarted(ctx, args, os.Getenv, os.Stdout)
+	},
+}
 
 // helper runs silkpool as one of the helpers the agent starts as a slot
 // account, if args name one, and returns the exit code to exit with, and

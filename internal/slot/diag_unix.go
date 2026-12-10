@@ -10,27 +10,25 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-
-	"github.com/meschoening/silkpool/internal/node"
 )
 
 // copyLogs copies the _diag logs of slot n's last runner, as its record
 // names it, into the runner's folder in the agent's logs, beside its
 // listener's output (copyDiag), and returns the run its Worker log
-// names. uid is the service account's, which must own each log. Then it
+// names, with the job-started hook's refusal. uid is the service account's, which must own each log. Then it
 // prunes the runners' folders, as of now. Without a recorded runner or
 // an account, there's nothing to copy.
-func (s *Slots) copyLogs(n, uid int, now time.Time) (node.Run, error) {
+func (s *Slots) copyLogs(n, uid int, now time.Time) (diagRead, error) {
 	runner, err := s.recordedRunner(n)
 	if err != nil {
-		return node.Run{}, err
+		return diagRead{}, err
 	}
 	if runner == "" || uid <= 0 {
-		return node.Run{}, nil
+		return diagRead{}, nil
 	}
 	run, err := copyDiag(s.RunnerRoot(n), s.RunnerLogs(runner), uid, diagCap)
 	if err != nil {
-		return node.Run{}, err
+		return diagRead{}, err
 	}
 	return run, s.pruneLogs(now)
 }

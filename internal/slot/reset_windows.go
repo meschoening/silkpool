@@ -50,7 +50,7 @@ import (
 // reset runs the clean itself if it leaves every slot idle.
 func (s *Slots) Reset(ctx context.Context, n int) []node.Event {
 	run, err := s.reset(ctx, n, s.now())
-	events := []node.Event{node.LogsCopied{Slot: n, Run: run}}
+	events := []node.Event{node.LogsCopied{Slot: n, Run: run.Run, Refused: run.Refused}}
 	if err != nil {
 		return append(events, node.ResetFailed{Slot: n, Detail: detail(err)})
 	}
@@ -60,8 +60,8 @@ func (s *Slots) Reset(ctx context.Context, n int) []node.Event {
 	return append(events, node.SlotReset{Slot: n})
 }
 
-func (s *Slots) reset(ctx context.Context, n int, now time.Time) (node.Run, error) {
-	var run node.Run
+func (s *Slots) reset(ctx context.Context, n int, now time.Time) (diagRead, error) {
+	var run diagRead
 	sid, err := winaccount.ReadRecord(s.accountRecord())
 	if err != nil {
 		return run, fmt.Errorf("slot %d's reset couldn't read the service account's record: %w", n, err)

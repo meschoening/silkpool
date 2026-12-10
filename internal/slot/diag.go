@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/meschoening/silkpool/internal/authorized"
 	"github.com/meschoening/silkpool/internal/node"
 	"github.com/meschoening/silkpool/internal/secret"
 )
@@ -43,8 +44,17 @@ const (
 // the job's log.
 var diagLog = regexp.MustCompile(`^(Runner|Worker)_[A-Za-z0-9_.-]{1,100}\.log$`)
 
+// What the reset reads from a runner's _diag folder: the run its first
+// Worker log names, and the job-started hook's record that it refused
+// the job (ADR 0021), or nil.
+type diagRead struct {
+	Run     node.Run
+	Refused *node.Refusal
+}
+
 // copyDiag copies the logs in the _diag folder of the runner root root
-// into the folder dest, and returns the run the first Worker log names.
+// into the folder dest, and returns the run the first Worker log names,
+// with the job-started hook's refusal, read as a log is opened.
 // A job can write anything there, so it follows no link, from the runner
 // root down, and copies only plain files that owner, the service
 // account, owns, so that a link to a file of the agent's can't pass as a
@@ -52,15 +62,27 @@ var diagLog = regexp.MustCompile(`^(Runner|Worker)_[A-Za-z0-9_.-]{1,100}\.log$`)
 // bytes, with every secret in it scrubbed, and is the agent's alone
 // (createCopy). Without a runner root or a _diag folder, it copies
 // nothing.
-func copyDiag(root, dest string, owner logOwner, limit int64) (node.Run, error) {
+func copyDiag(root, dest string, owner logOwner, limit int64) (diagRead, error) {
 	diag, err := openDiag(root)
 	if diag == nil || err != nil {
-		return node.Run{}, err
+		return diagRead{}, err
 	}
 	defer diag.Close()
 	names, err := diag.Readdirnames(diagNames)
 	if err != nil && err != io.EOF {
-		return node.Run{}, err
+		return diagRead{}, err
+	}
+	var read diagRead
+	if slices.Contains(names, authorized.RefusalFile) {
+		f, _, err := openLog(diag, authorized.RefusalFile, owner)
+		if err != nil {
+			return diagRead{}, err
+		}
+		if f != nil {
+			r := authorized.DecodeRefusal(f)
+			f.Close()
+			read.Refused = &node.Refusal{Unlisted: r.Unlisted}
+		}
 	}
 	slices.Sort(names)
 	var runners, workers []string
@@ -77,7 +99,7 @@ func copyDiag(root, dest string, owner logOwner, limit int64) (node.Run, error) 
 	for _, name := range workers {
 		f, size, err := openLog(diag, name, owner)
 		if err != nil {
-			return node.Run{}, err
+			return diagRead{}, err
 		}
 		if f != nil {
 			run = parseRun(io.NewSectionReader(f, 0, min(size, diagCap)))
@@ -89,10 +111,11 @@ func copyDiag(root, dest string, owner logOwner, limit int64) (node.Run, error) 
 	}
 	for _, name := range slices.Concat(newest(runners), newest(workers)) {
 		if err := copyLog(diag, name, owner, dest, limit); err != nil {
-			return node.Run{}, fmt.Errorf("can't copy %s: %w", name, err)
+			return diagRead{}, fmt.Errorf("can't copy %s: %w", name, err)
 		}
 	}
-	return run, nil
+	read.Run = run
+	return read, nil
 }
 
 // newest returns the last diagFiles of the sorted names.

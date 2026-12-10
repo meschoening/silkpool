@@ -102,6 +102,12 @@ type Node struct {
 	// Budget is the most memory and CPU the slots may use together, as
 	// the operator set it, or none.
 	Budget Budget
+	// Cache is the node's cache folder, which outlives jobs, as the
+	// operator set it: off on a new node.
+	Cache Cache
+	// Desktop is the node's desktop jobs, as the operator set them: off
+	// on a new node (ADR 0022).
+	Desktop Desktop
 	// Revision rises by one with every change.
 	Revision int64
 	// ResumeAt is when a Paused intent ends, and zero for the other two.
@@ -200,14 +206,15 @@ func (AutoResumed) effect() {}
 
 // The reasons Apply refuses an event.
 var (
-	// ErrStale refuses a Resume, an auto-resume edit, a slot-limit raise
-	// or a budget's loosening based on a revision that isn't the current
-	// one. The sender re-reads the node and tries again.
+	// ErrStale refuses a Resume, an auto-resume edit, a slot-limit raise,
+	// a budget's loosening, a cache's setting, turning containers on, or
+	// turning desktop jobs or running them without asking on, based on a
+	// revision that isn't the current one. The sender re-reads the node and tries again.
 	ErrStale = errors.New("based on an out-of-date revision")
 	// ErrAutoResumeOff refuses Pause while auto-resume is off.
 	ErrAutoResumeOff = errors.New("auto-resume is off")
-	// ErrInvalid refuses auto-resume settings, a slot limit or a budget
-	// that can't be used.
+	// ErrInvalid refuses auto-resume settings, a slot limit, a budget, a
+	// cache's cap or a desktop account that can't be used.
 	ErrInvalid = errors.New("invalid settings")
 )
 
@@ -276,6 +283,18 @@ func (n Node) apply(e Event, now time.Time) (Node, error) {
 			return n, err
 		}
 		n.Budget = b
+	case SetCache, TurnOffCache, SetContainers:
+		c, err := n.Cache.apply(e, n.Revision)
+		if err != nil {
+			return n, err
+		}
+		n.Cache = c
+	case SetDesktop, SetDesktopAuto:
+		d, err := n.Desktop.apply(e, n.Revision)
+		if err != nil {
+			return n, err
+		}
+		n.Desktop = d
 	}
 	return n, nil
 }
@@ -297,7 +316,7 @@ func (n Node) repause(now time.Time) Node {
 // same reports whether n and m differ in nothing but their revisions.
 func (n Node) same(m Node) bool {
 	a, b := n.AutoResume, m.AutoResume
-	return n.Intent == m.Intent && n.ResumeAt.Equal(m.ResumeAt) && n.SlotLimit == m.SlotLimit && n.Budget == m.Budget &&
+	return n.Intent == m.Intent && n.ResumeAt.Equal(m.ResumeAt) && n.SlotLimit == m.SlotLimit && n.Budget == m.Budget && n.Cache == m.Cache && n.Desktop == m.Desktop &&
 		a.On == b.On && a.Time == b.Time && a.Days == b.Days && a.Zone.String() == b.Zone.String()
 }
 

@@ -120,9 +120,17 @@ var (
 		node.EndedByRemoval: "removed",
 	})
 	noticeKinds = NewCodes("notice kind", map[node.NoticeKind]string{
-		node.NoticeInterruptedJob: "interrupted-job",
-		node.NoticeUpdateFailed:   "update-failed",
-		node.NoticeSlotExposed:    "slot-exposed",
+		node.NoticeInterruptedJob:   "interrupted-job",
+		node.NoticeUpdateFailed:     "update-failed",
+		node.NoticeSlotExposed:      "slot-exposed",
+		node.NoticeDesktopJob:       "desktop-job",
+		node.NoticeDesktopLeftovers: "desktop-leftovers",
+	})
+	approvals = NewCodes("desktop job approval", map[node.Approval]string{
+		node.NotAsked: "",
+		node.Waiting:  "waiting",
+		node.Approved: "approved",
+		node.Denied:   "denied",
 	})
 )
 
@@ -148,6 +156,14 @@ var refusals = []struct {
 	{"hub-identity-changed", node.ErrHubIdentityChanged},
 	{"condition", node.ErrCondition},
 	{"no-budget", node.ErrNoBudget},
+	{"cache-off", node.ErrCacheOff},
+	{"containers-need-cache", node.ErrContainersNeedCache},
+	{"no-containers", node.ErrNoContainers},
+	{"no-desktop", node.ErrNoDesktop},
+	{"desktop-not-local", node.ErrDesktopNotLocal},
+	{"not-a-question", node.ErrNotAQuestion},
+	{"too-late", node.ErrTooLate},
+	{"not-waiting", node.ErrNotWaiting},
 }
 
 // An Error is an error's stored form: the stable code of the refusal it

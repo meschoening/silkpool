@@ -98,6 +98,9 @@ Commands:
   auto-resume [on|set|off] [flags]   Show or change when a pause ends by itself.
   slot-limit [<n>] [--revision N]    Show or change how many slots this node has.
   budget [--memory|--cpus|--none]    Show or change the memory and CPU its slots may use.
+  cache [on|off|empty] [flags]       Show or change the cache folder jobs keep between them.
+  containers [on|off] [flags]        Show or change whether jobs may run containers (Linux).
+  desktop [on|off|auto] [flags]      Show or change desktop jobs, which open windows as you (macOS), or approve or deny one.
   enroll <code> [--name <name>]      Enroll this machine in a Hub. %[1]s
   remove [--force] [--yes] [--json]  Remove this machine from its Hub. %[1]s
   set-hub-url <url> [--json]         Point this node at its Hub's new URL. %[1]s
@@ -154,6 +157,9 @@ func init() {
 		"auto-resume":    runAutoResume,
 		"slot-limit":     runSlotLimit,
 		"budget":         runBudget,
+		"cache":          runCache,
+		"containers":     runContainers,
+		"desktop":        runDesktop,
 		"enroll":         runEnroll,
 		"remove":         runRemove,
 		"set-hub-url":    runSetHubURL,

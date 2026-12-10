@@ -85,11 +85,80 @@ The Hub keeps its GitHub Apps' private keys in its state folder, which only its 
 
 A machine that's both the Hub and a node installs both packages, `silkpool-hub` and `silkpool`, which share nothing. See [Install a node on Linux](install-node-linux.md), and [Everyday use of a node](everyday-use.md) for pausing and resuming it.
 
-The Hub keeps 90 days of history by default. The dashboard's **Activity** page lists it, newest first, with filters for commands, problems, jobs, settings and connections. An entry marked ↓ is one a node reported after it reconnected, shown at the time it happened. The **Nodes** page ends with the pool's six most recent entries, and each node's page lists its own history. While a node isn't connected, its history holds a "Not connected since" line at the time the Hub last heard from it. Its **All of … history** link opens Activity on that node alone, under the same filters. To keep more or less, at least 7 days, or to keep it forever, change **History** on the dashboard's Settings page. The change is in history itself, and each day the Hub drops what's older.
+The Hub keeps 90 days of history by default. The dashboard's **Activity** page lists it, newest first, with filters for commands, problems, jobs, settings and connections. The commands filter lists what people sent, so a node's auto-resume appears under All, not under commands. An entry marked ↓ is one a node reported after it reconnected, shown at the time it happened. The **Nodes** page ends with the pool's six most recent entries, and each node's page lists its own history. While a node isn't connected, its history holds a "Not connected since" line at the time the Hub last heard from it. Its **All of … history** link opens Activity on that node alone, under the same filters. To keep more or less, at least 7 days, or to keep it forever, change **History** on the dashboard's Settings page. The change is in history itself, and each day the Hub drops what's older.
 
 ## Another GitHub connection
 
 Each GitHub connection is a private GitHub App, which can be installed only on the account that owns it. So to serve both your personal repositories and an organization's runner group, or two organizations, the Hub needs a connection for each. On the dashboard's Settings page, choose **Add a GitHub connection…**, then your personal account or the organization. GitHub creates the new App from the Hub's form, as in setup, and the Hub lists it until you install it with **Install on GitHub**. Then add its target. You keep signing in through the App setup made. A Hub holds one personal connection, and one connection per organization.
+
+## Authorized users
+
+A node runs only authorized GitHub users' jobs. A job runs only if all of these are on the list of its target's GitHub connection: its actor, the user who started it or re-ran it, and, for a pull request's event, the pull request's author. Otherwise the slot ends it before any of its steps, `if: always()` ones included. GitHub marks it failed, and Activity names who wasn't listed. Each GitHub connection has a list of its own, and it starts as its owner: your login for your personal account, and the login you sign in with for an organization. So on your own, you configure nothing. Bots run only if they're listed: add `dependabot[bot]` to run Dependabot's jobs, or `github-actions[bot]` for those a workflow's token starts.
+
+Change it from the dashboard's Settings page, beside each connection, or with the Hub's CLI:
+
+```sh
+sudo silkpool-hub authorized                                       # every connection's list
+sudo silkpool-hub authorized add --connection my-org ana dependabot[bot]
+sudo silkpool-hub authorized remove --connection my-org ana
+```
+
+`--connection` can be left out while the Hub has one connection. A list can't be emptied. A change reaches each node's next job, even on a runner that's already waiting for one. A job already running finishes.
+
+It's a check of who started a job, not of what the job runs. It doesn't defend against a compromised dependency or action in a listed user's own code, or against a listed user's stolen token. Every slot of a node runs as one account, so a listed user's compromised job can weaken the check for that node's other runners. GitHub gives the check logins, not account IDs, so a listed user who renames their account should be listed again under the new name, and their old login removed.
+
+Upgrade the Hub before its nodes. A node takes no jobs while its Hub sends it no list, and an upgraded Hub gives no runners to a node whose Silkpool is older than the list.
+
+## Jobs waiting for the pool
+
+A job that names the pool label in `runs-on` waits on GitHub until a runner with every label it asks for takes it. The Hub reads those jobs from each of its targets, so you can see what's waiting and wake a node for it, such as a machine that sleeps or a VM you start on demand:
+
+```sh
+sudo silkpool-hub jobs
+```
+
+```text
+acme/app · CI · build-windows
+  Runs on    [silkpool, windows, x64]
+  Queued     6:01 PM, 3 min ago
+  Nodes      win-vm · Paused indefinitely · Last known: Drained · not connected
+  On GitHub  https://github.com/acme/app/actions/runs/12/job/13
+```
+
+Each job lists the nodes that could take it: those with a slot, within their slot limit, that uses its target, and whose runners carry every label it asks for, each with its intent, its state and whether it's connected. A job no node could take says so. GitHub doesn't say which runner group a waiting job asked for, so a job in an organization's repository is listed under each of the Hub's targets whose group serves that repository, with each one's nodes, even when its `runs-on` names a `group`. The dashboard's **Targets** page shows the same list above the targets, and keeps it up to date while it's open.
+
+- **How fresh it is:** the Hub reads each GitHub connection's targets every 30 seconds, so a job shows within a minute of GitHub queuing it. It reads through the Actions permission your App already has, at a cost of a couple of GitHub API requests per repository and one per workflow run that's under way. It keeps those reads within a quarter of the connection's hourly limit, so an organization target that serves many repositories is read less often. A lost target isn't read.
+- **What counts as waiting:** a job GitHub holds queued for a runner. A job waiting for an environment's approval isn't listed until it's approved.
+- **When a read fails,** such as while GitHub's rate limit is spent, the list keeps what the last read found, and says which target the Hub couldn't read, when, and why.
+- **Nothing is kept:** the jobs aren't written to the Hub's history, and a restarted Hub reads them again.
+
+### Wake a node from a script
+
+The Hub never runs anything to wake a node: that's for a script of yours. `sudo silkpool-hub jobs --watch --json` prints the whole list as one line of JSON, and again each time it changes, until you stop it. Each line has:
+
+- `jobs`: each waiting job, oldest first, with its `target`, `repository`, `workflow`, `run`, `id`, `name`, `runs_on` labels, when it was `queued`, its `url`, and the `nodes` that could take it, each with its `name`, `intent`, `state` and whether it's `connected`;
+- `targets`: when the Hub last `read` each target, and `failed` with `failed_at` when its last read failed, or `lost` for a lost target;
+- `pool_label`.
+
+A job two of the Hub's targets serve is listed once for each, so group the rows by repository and job ID before you look at its nodes. For example, a bash script that starts a VM whenever a job is waiting that only it could take:
+
+```bash
+#!/usr/bin/env bash
+set -o pipefail
+sudo silkpool-hub jobs --watch --json | while read -r line; do
+  if printf '%s' "$line" | jq -e '[.jobs | group_by(.repository, .id)[] | [.[].nodes[].name] | unique] | any(. == ["win-vm"])' >/dev/null; then
+    docker start win-vm
+  fi
+done
+```
+
+`--watch` stops with exit code 3 if the Hub stops, and `pipefail` makes the script end with it, so run the script under a service manager that restarts it. Every `silkpool-hub` command needs root. To let a script that runs as another account, here `poller`, read the list, give that account `sudo` for exactly the commands it runs, and nothing else. Make the file with `sudo visudo -f /etc/sudoers.d/silkpool-hub-jobs`, which checks it before it saves it:
+
+```text
+poller ALL=(root) NOPASSWD: /usr/bin/silkpool-hub jobs --json, /usr/bin/silkpool-hub jobs --watch --json
+```
+
+sudo then runs those two commands for `poller` without a password, with exactly those arguments, and no other.
 
 ## Upgrade it
 

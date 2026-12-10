@@ -110,8 +110,11 @@ func (d *Dashboard) routes() {
 	m.HandleFunc("POST /nodes/{name}/command", d.command)
 	m.HandleFunc("POST /nodes/{name}/slot-limit", d.slotLimit)
 	m.HandleFunc("POST /nodes/{name}/budget", d.budget)
+	m.HandleFunc("POST /nodes/{name}/cache", d.cache)
 	m.HandleFunc("POST /nodes/{name}/auto-resume", d.autoResume)
 	m.HandleFunc("POST /nodes/{name}/dismiss", d.dismiss)
+	m.HandleFunc("POST /nodes/{name}/answer", d.answer)
+	m.HandleFunc("POST /nodes/{name}/desktop", d.desktop)
 	m.HandleFunc("POST /nodes/{name}/rename", d.rename)
 	m.HandleFunc("POST /nodes/{name}/target", d.retarget)
 	m.HandleFunc("POST /nodes/{name}/labels", d.addLabel)
@@ -129,6 +132,8 @@ func (d *Dashboard) routes() {
 	m.HandleFunc("GET /settings", d.settings)
 	m.HandleFunc("GET "+hubops.ConnectionCreatedPath, d.connectionCreated)
 	m.HandleFunc("POST /settings/history", d.keepHistory)
+	m.HandleFunc("POST /settings/authorized", d.addAuthorized)
+	m.HandleFunc("POST /settings/authorized/remove", d.removeAuthorized)
 	m.HandleFunc("/", d.notFound)
 	d.mux = m
 }

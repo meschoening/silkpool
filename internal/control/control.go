@@ -61,6 +61,7 @@ const (
 	typeWatch       = "watch"
 	typeCommand     = "command"
 	typeDismiss     = "dismiss"
+	typeAnswer      = "answer"
 	typeEnroll      = "enroll"
 	typeRemove      = "remove"
 	typeSetHubURL   = "set-hub-url"
@@ -95,6 +96,9 @@ type message struct {
 	Name    string       `json:"name,omitempty"`
 	Force   bool         `json:"force,omitempty"`
 	URL     string       `json:"url,omitempty"`
+	// An answer's: whether it approves the desktop job its one notice
+	// asks about (ADR 0022).
+	Approve bool `json:"approve,omitempty"`
 	// An answer's.
 	Status *Status             `json:"status,omitempty"`
 	Reply  *Reply              `json:"reply,omitempty"`

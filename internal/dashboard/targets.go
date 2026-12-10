@@ -15,8 +15,12 @@ import (
 // and a runs-on line per OS and architecture among its nodes. "Add a
 // target…" lists what each GitHub connection offers, with what Silkpool
 // can't serve shown disabled and why. The pool label follows, with its
-// rules. The page isn't live: an organization target's group is read
-// from GitHub each time it's shown.
+// rules. Its live part, from #384, is above them: the jobs waiting for
+// the pool, as the Hub last read them, each with the nodes that could
+// take it, and the targets the Hub couldn't read. Its stream reads
+// nothing from GitHub: an organization target's group is read only as
+// the page loads, and what a connection offers only as "Add a target…"
+// opens.
 
 // A targetsPage is Targets.
 type targetsPage struct {
@@ -36,6 +40,23 @@ type targetsPage struct {
 	// says: a target's key, "add" or "pool".
 	Refusal   string
 	RefusedIn string
+	// Waiting are the jobs waiting for the pool, and Unread what keeps
+	// the Hub from reading a target's.
+	Waiting []waitingRow
+	Unread  []string
+}
+
+// A waitingRow is a job waiting for the pool.
+type waitingRow struct {
+	// Title is its workflow and its name, URL its page on GitHub, and
+	// Where its repository.
+	Title, URL, Where string
+	// Meta is its runs-on and when it was queued.
+	Meta string
+	// Nodes are the nodes that could take it, each with what it's doing,
+	// or None says why none could.
+	Nodes []string
+	None  string
 }
 
 // A targetRow is one target.
@@ -68,10 +89,16 @@ func (d *Dashboard) targets(w http.ResponseWriter, r *http.Request) {
 	d.showTargets(w, r, a, http.StatusOK, p)
 }
 
-// showTargets serves Targets, as p opens its forms.
+// showTargets serves Targets, as p opens its forms. Its stream reads
+// nothing from GitHub.
 func (d *Dashboard) showTargets(w http.ResponseWriter, r *http.Request, a access, status int, p targetsPage) {
 	ctx := r.Context()
-	list, err := d.ops.Targets(ctx)
+	stream := wantsStream(r)
+	targets := d.ops.Targets
+	if stream {
+		targets = d.ops.TargetsHeld
+	}
+	list, err := targets(ctx)
 	if err != nil {
 		d.failed(w, r, err)
 		return
@@ -81,8 +108,13 @@ func (d *Dashboard) showTargets(w http.ResponseWriter, r *http.Request, a access
 		d.failed(w, r, err)
 		return
 	}
+	jobs, err := d.ops.Jobs(ctx)
+	if err != nil {
+		d.failed(w, r, err)
+		return
+	}
 	var av *hubops.Available
-	if p.Adding {
+	if p.Adding && !stream {
 		offered, err := d.ops.Available(ctx)
 		if err != nil {
 			d.failed(w, r, err)
@@ -91,6 +123,7 @@ func (d *Dashboard) showTargets(w http.ResponseWriter, r *http.Request, a access
 		av = &offered
 	}
 	d.fillTargets(&p, list, st.Connections, av)
+	d.fillWaiting(&p, jobs)
 	p.Login = a.who.Login
 	d.render(w, r, status, "targets", p)
 }
@@ -102,7 +135,7 @@ func (d *Dashboard) fillTargets(p *targetsPage, list hubops.TargetList, conns []
 	for _, c := range conns {
 		apps[c.Account] = c.App
 	}
-	p.page = page{Title: "Targets", Tab: "targets"}
+	p.page = page{Title: "Targets", Tab: "targets", Live: []string{"waiting"}}
 	p.PoolLabel = list.PoolLabel
 	if p.Renaming && p.Draft == "" {
 		p.Draft = list.PoolLabel
@@ -123,6 +156,33 @@ func (d *Dashboard) fillTargets(p *targetsPage, list hubops.TargetList, conns []
 	}
 	for _, f := range av.Failed {
 		p.Failed = append(p.Failed, wording.Sentence(f.Message))
+	}
+}
+
+// fillWaiting fills in the jobs waiting for the pool, and what keeps the
+// Hub from reading a target's.
+func (d *Dashboard) fillWaiting(p *targetsPage, l hubops.JobList) {
+	c := d.hubClock()
+	for _, j := range l.Jobs {
+		row := waitingRow{
+			Title: j.Workflow + " · " + j.Name, URL: j.URL, Where: j.Repository,
+		}
+		if j.Target != j.Repository {
+			row.Where += ", through " + j.Target
+		}
+		row.Meta = "runs-on: [" + strings.Join(j.RunsOn, ", ") + "] · queued " + c.When(j.Queued) + ", " + wording.Duration(c.Now.Sub(j.Queued)) + " ago"
+		for _, n := range j.Nodes {
+			row.Nodes = append(row.Nodes, n.Name+" · "+wording.JobNode(c, n.Intent, n.ResumeAt, n.State, n.Connected))
+		}
+		if len(row.Nodes) == 0 {
+			row.None = "No node of " + j.Target + " carries every label it asks for."
+		}
+		p.Waiting = append(p.Waiting, row)
+	}
+	for _, r := range l.Targets {
+		if line := wording.Unread(c, r.Target, r.Read, r.Failed, r.FailedAt, r.Lost); line != "" {
+			p.Unread = append(p.Unread, line)
+		}
 	}
 }
 

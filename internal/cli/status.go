@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/meschoening/silkpool/internal/control"
+	"github.com/meschoening/silkpool/internal/node"
 	"github.com/meschoening/silkpool/internal/wording"
 )
 
@@ -112,6 +113,9 @@ func (s *session) printStatus(r read) {
 		if x.Clears != "" {
 			lines = append(lines, x.Clears)
 		}
+		if x.Ask {
+			lines = append(lines, wording.DesktopAnswerCLI)
+		}
 		if x.Amber {
 			for i := range lines {
 				lines[i] = s.amber(lines[i])
@@ -140,6 +144,13 @@ func (s *session) printStatus(r read) {
 		}
 	}
 	fmt.Fprintln(out, v.Budget())
+	fmt.Fprintln(out, v.Cache())
+	if n.Machine.Linux {
+		fmt.Fprintln(out, v.Containers())
+	}
+	if n.Machine.MacOS {
+		fmt.Fprintln(out, v.Desktop())
+	}
 	fmt.Fprintln(out)
 	s.autoResume(v)
 	s.line("Hub", v.Hub(st.Hub.URL))
@@ -164,18 +175,29 @@ func (s *session) notice(lines []string) {
 	}
 }
 
-// target names the node's target, from what it covers.
+// target names the node's target, from what it covers, then the target
+// of each set of slots with one of their own.
 func target(r read) string {
 	n := r.node
-	switch {
-	case n.Scope.Repo != "":
-		return n.Scope.Owner + "/" + n.Scope.Repo
-	case n.Scope.Owner != "":
-		return n.Scope.Owner + "'s repositories"
-	case n.Target != "":
-		return n.Target
+	if n.Target == "" && n.Scope == (node.Scope{}) {
+		return "No target yet: choose one for this node in the Hub."
 	}
-	return "No target yet: choose one for this node in the Hub."
+	parts := []string{covered(n.Target, n.Scope)}
+	for _, t := range n.SlotTargets {
+		parts = append(parts, wording.Slots(t.Slots)+": "+covered(t.Target, t.Scope))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// covered names a target from what it covers, or by its key.
+func covered(key string, scope node.Scope) string {
+	switch {
+	case scope.Repo != "":
+		return scope.Owner + "/" + scope.Repo
+	case scope.Owner != "":
+		return scope.Owner + "'s repositories"
+	}
+	return key
 }
 
 // sentences splits text into its sentences.

@@ -9,7 +9,7 @@
 <div class="head"><div><h1 class="h1">Nodes</h1>{{with .Rows}}<p class="meta">{{nodes (len .)}} · {{$.Pool}}</p>{{end}}</div><a class="btn is-primary" href="/nodes/add">Add node</a></div>
 {{- if .Rows}}
 <table class="fleet">
-<thead><tr><th>Node</th><th>State</th><th>Slots</th><th>Now</th><th>Auto-resume</th><th>Target</th></tr></thead>
+<thead><tr><th>Node</th><th>State</th><th>Slots</th><th>Now</th><th>Auto-resume</th><th>Targets</th></tr></thead>
 <tbody>
 {{- range .Rows}}
 <tr{{if .Node.LastKnown}} class="is-lastknown"{{else if .Node.Amber}} class="is-degraded"{{end}} data-key="{{.ID}}">

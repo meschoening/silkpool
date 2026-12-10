@@ -32,6 +32,10 @@ const (
 type link struct {
 	node string
 	conn *wire.Conn
+	// authorized reports that the agent said, in its Hello, that it runs
+	// only authorized users' jobs (ADR 0021). The Hub grants no runner
+	// to one that didn't, as an older agent doesn't.
+	authorized bool
 	// verdict carries the loop's answer to the handshake: nil to accept
 	// the connection, or the message that refuses it.
 	verdict chan []byte
@@ -197,6 +201,10 @@ func (h *Hub) hello(l *link, hello wire.Hello, nonce []byte, hubID string) {
 			old.conn.Close()
 		}
 		h.links[l.node] = l
+		l.authorized = hello.Authorized
+		if !l.authorized {
+			h.log.Warn("a node's agent doesn't check the list of authorized users, so the Hub grants it no runners until it's upgraded", "node", l.node)
+		}
 		l.conn.Send(mustEncode(wire.Accepted{}))
 		l.verdict <- nil
 		if !slices.Contains(runnerapp.Platforms, hello.Platform) {
@@ -207,6 +215,10 @@ func (h *Hub) hello(l *link, hello wire.Hello, nonce []byte, hubID string) {
 		}
 	})
 }
+
+// OldAgentDetail is the detail of the refusal of a runner to an agent
+// that doesn't check the list of authorized users (ADR 0021).
+const OldAgentDetail = "Upgrade Silkpool on this node: this Hub runs only authorized GitHub users' jobs, and this version of Silkpool can't check them."
 
 // received applies a message from a node's current connection.
 // Messages from a connection that has since been replaced or has ended
@@ -224,8 +236,12 @@ func (h *Hub) received(l *link, m any) {
 	case node.Deliver:
 		h.apply(pool.Delivered{Node: id, Entries: m.Entries})
 	case node.RequestRunner:
+		if !l.authorized {
+			h.send(id, node.GrantFailed{Slot: m.Slot, Reason: node.VersionMismatch, Detail: OldAgentDetail})
+			return
+		}
 		n, _ := h.nodeOf(id)
-		h.apply(registration.RunnerRequested{Node: id, NodeName: n.Name, Slot: m.Slot, Target: n.Target, Random: random()})
+		h.apply(registration.RunnerRequested{Node: id, NodeName: n.Name, Slot: m.Slot, Target: n.TargetOf(m.Slot), Desktop: m.Desktop, Random: random()})
 	case node.RetireRunner:
 		h.apply(registration.RetireRequested{Node: id, Runner: m.Runner})
 	case node.RemoveAtHub:

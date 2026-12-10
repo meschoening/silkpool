@@ -253,16 +253,21 @@ func (a app) run() error {
 	}
 
 	t := &tray{panel: p, log: log}
+	notes := newNotifier(log)
 	t.app = application.New(application.Options{
 		Name:        "Silkpool",
 		Description: "Silkpool's tray app",
 		Assets:      application.AssetOptions{Handler: p},
+		Services:    notes.services(),
 		// A menu-bar app: no Dock icon or app menu.
 		Mac:    application.MacOptions{ActivationPolicy: application.ActivationPolicyAccessory},
 		Logger: log,
 	})
 	t.app.Event.On("panel:height", t.fit)
 	t.app.Event.On("panel:shown", func(*application.CustomEvent) { t.resend() })
+	// A click on a desktop job's notification opens the panel, where its
+	// notice asks (ADR 0022).
+	notes.onClick(func() { go t.show() })
 	// Opened again from Finder, the running app is reopened, as no other
 	// starts. The hook shows the panel at the icon in place of Wails' own
 	// listener, which it cancels, and which would show it where it last
@@ -324,6 +329,9 @@ func (a app) run() error {
 				t.show()
 				continue
 			case <-tick.C:
+			}
+			for _, q := range p.Asked() {
+				notes.post(q)
 			}
 			t.setIcon(false)
 			t.push()

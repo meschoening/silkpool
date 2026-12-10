@@ -72,7 +72,9 @@ func (l Layout) markClean() error {
 // It holds the slots' lock throughout, so no runner or exposure check
 // starts meanwhile, and does nothing, returning false, while a slot holds
 // a runner. It returns true once the account is clean, whether this call
-// cleaned it or it needed nothing.
+// cleaned it or it needed nothing. After a clean, or once the node has
+// asked something new of the cache, it tidies the cache's folder too
+// (tidyCache), whose report Tidied returns.
 func (s *Slots) Clean(ctx context.Context) (bool, error) {
 	return s.cleanIfIdle(ctx, true)
 }
@@ -96,17 +98,25 @@ func (s *Slots) cleanIfIdle(ctx context.Context, wait bool) (bool, error) {
 	if len(recorded) > 0 {
 		return false, nil
 	}
-	if _, dirty := s.dirtySince(); !dirty {
-		return true, nil
+	_, dirty := s.dirtySince()
+	if dirty {
+		clean := s.clean
+		if s.cleaning != nil {
+			clean = s.cleaning
+		}
+		if err := clean(ctx); err != nil {
+			return true, fmt.Errorf("the service account's clean couldn't %w", err)
+		}
+		if err := s.markClean(); err != nil {
+			return true, err
+		}
 	}
-	clean := s.clean
-	if s.cleaning != nil {
-		clean = s.cleaning
+	// A job since the last clean may have filled the cache, and the node
+	// may have asked something new of it.
+	if s.tidyDue(dirty) {
+		s.tidyCache()
 	}
-	if err := clean(ctx); err != nil {
-		return true, fmt.Errorf("the service account's clean couldn't %w", err)
-	}
-	return true, s.markClean()
+	return true, nil
 }
 
 // cleanFirst is a slot's preparation's part of the clean, for a slot

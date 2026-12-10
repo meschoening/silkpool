@@ -1,7 +1,8 @@
-{{/* Targets: each target with its kind, App and nodes, the default for new nodes, Remove, what an organization target serves, and its runs-on lines; then "Add a target…", and the pool label. A refusal shows where its form is. */}}
+{{/* Targets: the jobs waiting for the pool, its live part; then each target with its kind, App and nodes, the default for new nodes, Remove, what an organization target serves, and its runs-on lines; then "Add a target…", and the pool label. A refusal shows where its form is. */}}
 {{define "main"}}<div class="page">
 <div class="head"><div><h1 class="h1">Targets</h1><p class="meta">Where runners register. Silkpool serves nothing else.</p></div></div>
 <div class="wide">
+{{template "waiting" .}}
 <ul class="tgs">
 {{- range .Targets}}
 <li class="tg" data-key="{{.Key}}">
@@ -57,4 +58,29 @@
 {{- end}}
 <p class="meta">Every runner carries the pool label, its OS and its architecture, plus the node's own labels. Never <code>self-hosted</code>, so generic self-hosted jobs stay off the pool.</p>
 </div>
+</div>{{end}}
+
+
+{{/* The jobs waiting for the pool, the page's live part: each with its workflow and name, linking its run on GitHub, its repository, its runs-on and when it was queued, then the nodes that could take it, each with what it's doing, or in amber why none could. Then each target the Hub couldn't read, or hasn't yet, in amber. */}}
+{{define "waiting"}}<div class="waiting" id="waiting">
+<h2 class="h2">Waiting for the pool</h2>
+{{- if .Waiting}}
+<ul class="jobs">
+{{- range .Waiting}}
+<li class="job"><span><a class="lnk is-ink" href="{{.URL}}" target="_blank" rel="noreferrer"><b>{{.Title}}</b> ↗</a> <span class="dim">in {{.Where}}</span></span>
+<p class="meta">{{.Meta}}</p>
+{{- range .Nodes}}
+<p class="meta">Could take it: {{.}}</p>
+{{- else}}
+<p class="meta amber">{{.None}}</p>
+{{- end}}
+</li>
+{{- end}}
+</ul>
+{{- else}}
+<p class="meta">No jobs are waiting for a runner with the pool label.</p>
+{{- end}}
+{{- range .Unread}}
+<p class="meta amber">{{.}}</p>
+{{- end}}
 </div>{{end}}

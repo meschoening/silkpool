@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/meschoening/silkpool/internal/hubops"
 	"github.com/meschoening/silkpool/internal/hubstore"
@@ -16,7 +17,9 @@ import (
 // GitHub connections, each with its account, kind, App and
 // installation, and "Add a GitHub connection…", which runs setup's
 // account, create-App and install steps inline; then "Keep history for
-// N days"; then the Hub itself. Adding a connection is the flow of
+// N days"; then the Hub itself. Each connection lists its authorized
+// users (ADR 0021), each with a button that removes them, and a form that
+// adds more. Adding a connection is the flow of
 // package hubops' AddConnection: the account is chosen, the App's
 // manifest goes to GitHub, which sends the browser back with the App,
 // and the connection is saved, then installed from its row, after which
@@ -43,9 +46,12 @@ type settingsPage struct {
 	Forever bool
 	Hub     hubRows
 	// Refusal is why the last form was refused, shown where RefusedIn
-	// says: "connect" or "history".
-	Refusal   string
-	RefusedIn string
+	// says: "connect", "history", or "authorized", in the row of the
+	// connection Authorizing names, whose form keeps Draft.
+	Refusal     string
+	RefusedIn   string
+	Authorizing string
+	Draft       string
 }
 
 // A connectionRow is one GitHub connection.
@@ -59,6 +65,10 @@ type connectionRow struct {
 	// install page, until it's installed.
 	AppPage, InstallLink string
 	Organization         bool
+	// Authorized are its authorized users, and Draft and Refusal what its
+	// form to add more was refused for, and why.
+	Authorized     []string
+	Draft, Refusal string
 }
 
 // hubRows are the Hub's own rows: its address, its listener, its
@@ -120,7 +130,11 @@ func (d *Dashboard) showSettings(w http.ResponseWriter, r *http.Request, a acces
 func fillSettings(p *settingsPage, st hubops.Status, keep hubops.KeepHistory, web string) {
 	p.page = page{Title: "Settings", Tab: "settings"}
 	for i, c := range st.Connections {
-		p.Connections = append(p.Connections, connectionRowOf(c, i == 0, web))
+		row := connectionRowOf(c, i == 0, web)
+		if p.RefusedIn == "authorized" && strings.EqualFold(p.Authorizing, c.Account) {
+			row.Draft, row.Refusal = p.Draft, p.Refusal
+		}
+		p.Connections = append(p.Connections, row)
 		p.HasPersonal = p.HasPersonal || c.Kind == string(hubstore.Personal)
 	}
 	if p.RefusedIn != "history" {
@@ -154,7 +168,7 @@ var listenerWords = map[string]string{
 // the one the operator signs in through, with links to GitHub's pages
 // at web.
 func connectionRowOf(c hubops.Connection, signIn bool, web string) connectionRow {
-	row := connectionRow{Account: c.Account, SignIn: signIn, Organization: c.Kind == string(hubstore.Organization),
+	row := connectionRow{Account: c.Account, SignIn: signIn, Organization: c.Kind == string(hubstore.Organization), Authorized: c.Authorized,
 		AppPage: web + "/settings/apps/" + url.PathEscape(c.App)}
 	if row.Organization {
 		row.AppPage = web + "/organizations/" + url.PathEscape(c.Account) + "/settings/apps/" + url.PathEscape(c.App)
@@ -219,6 +233,32 @@ func (d *Dashboard) keepHistory(w http.ResponseWriter, r *http.Request) {
 		err = refusal("invalid-keep-history", "choose how long to keep history")
 	}
 	d.settingsAnswer(w, r, a, err, p)
+}
+
+// addAuthorized adds the GitHub logins written in logins, apart by
+// spaces or commas, to the authorized users of the connection to
+// connection.
+func (d *Dashboard) addAuthorized(w http.ResponseWriter, r *http.Request) {
+	a, ok := d.fleetAccess(w, r)
+	if !ok {
+		return
+	}
+	account, written := r.PostFormValue("connection"), r.PostFormValue("logins")
+	logins := strings.FieldsFunc(written, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+	_, err := d.ops.AddAuthorized(r.Context(), a.origin(), account, logins)
+	d.settingsAnswer(w, r, a, err, settingsPage{RefusedIn: "authorized", Authorizing: account, Draft: written})
+}
+
+// removeAuthorized takes login from the authorized users of the
+// connection to connection.
+func (d *Dashboard) removeAuthorized(w http.ResponseWriter, r *http.Request) {
+	a, ok := d.fleetAccess(w, r)
+	if !ok {
+		return
+	}
+	account := r.PostFormValue("connection")
+	_, err := d.ops.RemoveAuthorized(r.Context(), a.origin(), account, []string{r.PostFormValue("login")})
+	d.settingsAnswer(w, r, a, err, settingsPage{RefusedIn: "authorized", Authorizing: account})
 }
 
 // settingsAnswer answers a form of Settings: on to Settings after a

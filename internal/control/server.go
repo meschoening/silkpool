@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/meschoening/silkpool/internal/availability"
 	"github.com/meschoening/silkpool/internal/diagnostics"
 	"github.com/meschoening/silkpool/internal/node"
 )
@@ -22,10 +23,12 @@ type Agent interface {
 	// Watch calls send with the status now and again after every change,
 	// until ctx ends or send fails.
 	Watch(ctx context.Context, send func(Status) error) error
-	// Command, Dismiss and Remove apply a command from the machine
-	// itself, and return its reply.
+	// Command, Dismiss, Answer and Remove apply a command from the
+	// machine itself, and return its reply. A command is Local: only the
+	// control channel's are.
 	Command(ctx context.Context, c node.Command) (node.Reply, error)
 	Dismiss(ctx context.Context, d node.Dismiss) (node.Reply, error)
+	Answer(ctx context.Context, a node.Answer) (node.Reply, error)
 	Remove(ctx context.Context, r node.Remove) (node.Reply, error)
 	// Enroll enrolls the machine, and returns the reply once the Hub has
 	// answered.
@@ -205,6 +208,19 @@ func elevatedOnly(what string, p peer) *Error {
 	return &Error{Code: CodeNotElevated, Message: what + " " + needsElevation}
 }
 
+// desktopFor refuses turning desktop jobs on as an account other than
+// the peer's own unless the peer is elevated: an administrator may offer
+// their own session for desktop jobs, but only root may offer someone
+// else's (ADR 0022).
+func desktopFor(ev availability.Event, p peer) *Error {
+	d, ok := ev.(availability.SetDesktop)
+	if !ok || !d.On || d.Account == p.origin.Account || p.elevated {
+		return nil
+	}
+	// Only a Mac runs desktop jobs, so the words are its own on every OS.
+	return &Error{Code: CodeNotElevated, Message: "turning desktop jobs on as another account than your own needs root: run it with sudo"}
+}
+
 // identifyByUID returns the account of the process at the other end of
 // c, by its uid, which check reads, and lookup names.
 func identifyByUID(c net.Conn, check func(net.Conn) (int, error), lookup func(int) (Account, error)) (Account, error) {
@@ -268,9 +284,17 @@ func (s *Server) handle(ctx context.Context, m message, p peer) message {
 		if err != nil {
 			return fail(&Error{Code: CodeBadRequest, Message: err.Error()})
 		}
-		return replied(s.Agent.Command(ctx, node.Command{ID: m.ID, Origin: origin, Event: ev}))
+		if e := desktopFor(ev, p); e != nil {
+			return fail(e)
+		}
+		return replied(s.Agent.Command(ctx, node.Command{ID: m.ID, Origin: origin, Event: ev, Local: true}))
 	case typeDismiss:
 		return s.dismiss(ctx, m, origin, replied)
+	case typeAnswer:
+		if len(m.Notices) != 1 {
+			return fail(&Error{Code: CodeBadRequest, Message: "an answer names one notice"})
+		}
+		return replied(s.Agent.Answer(ctx, node.Answer{ID: m.ID, Origin: origin, Notice: m.Notices[0], Approve: m.Approve}))
 	case typeEnroll:
 		if e := elevatedOnly("enroll", p); e != nil {
 			return fail(e)

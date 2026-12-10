@@ -68,8 +68,8 @@ type Env struct {
 	// Only tests set them.
 	NewID     func() string
 	NewSecret func() secret.Value
-	// Wait waits between the looks at a node's removal, or is nil for a
-	// second.
+	// Wait waits between the looks at a node's removal, and between the
+	// asks of jobs --watch, or is nil for a second.
 	Wait func(ctx context.Context) error
 	// Installers are the OSes code new offers commands for, or nil for
 	// wording.Shipped. Only tests set it.
@@ -98,7 +98,8 @@ Enrollment codes:
 Nodes:
   node list                            Show each node.
   node rename <name> <new-name>        Rename a node.
-  node set-target <name> <target>      Give a node another target.
+  node set-target <name> <target> [--slots <slots>]
+                                       Give a node, or some of its slots, another target.
   node label add|remove <name> <label>...
                                        Add or remove a node's own labels.
   node remove <name> [--yes]           Remove a node from the Hub for good.
@@ -108,6 +109,14 @@ Targets:
   target available                     Show what GitHub offers as targets.
   target add|remove|default <target>   Add or remove a target, or make it the default.
   pool-label [<label>]                 Show or rename the pool label.
+
+Who may run jobs:
+  authorized                           Show each GitHub connection's authorized users.
+  authorized add|remove [--connection <account>] <login>...
+                                       Add or remove a connection's authorized users.
+
+Waiting jobs:
+  jobs [--watch]                       Show the jobs waiting for the pool.
 
 Every command takes --json. Only root can use silkpool-hub.
 `
@@ -137,6 +146,8 @@ func init() {
 			"add": runTarget("add"), "remove": runTarget("remove"), "default": runTarget("default"),
 		}),
 		"pool-label": runPoolLabel,
+		"jobs":       runJobs,
+		"authorized": runAuthorized,
 	}
 }
 

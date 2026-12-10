@@ -48,7 +48,9 @@ func (e *Exposed) Error() string { return e.Detail }
 // SlotExposed. It makes the slot's folder and checks the machine's
 // service account (PrepareAccount), runs the account-wide clean if it's
 // due, holding the slot while it waits for every slot to be idle
-// (cleanFirst), then runs the machine's exposure check (Check). Any
+// (cleanFirst), readies the cache's folder, holding the slot while a
+// folder another target filled is still there (cacheFirst), then runs
+// the machine's exposure check (Check). Any
 // failure but a hit is SlotCantStart: the slot can't be vouched for.
 func (s *Slots) Ready(ctx context.Context, n int) node.Event {
 	err := s.folders(n)
@@ -66,6 +68,9 @@ func (s *Slots) Ready(ctx context.Context, n int) node.Event {
 	}
 	if err == nil {
 		err = s.cleanFirst(ctx)
+	}
+	if err == nil {
+		err = s.cacheReady(ctx, n)
 	}
 	if err == nil {
 		err = s.Check(ctx)
@@ -131,6 +136,8 @@ func (s *Slots) check(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("can't work out what the slots may see: %w", err)
 	}
+	// The check sees none of the cache's folders: each runner sees its
+	// target's alone, which its unit may write to.
 	r, w, err := os.Pipe()
 	if err != nil {
 		return err

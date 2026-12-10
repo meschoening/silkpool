@@ -27,7 +27,7 @@ func (a *applying) enroll(e Event) bool {
 			a.emit(Reply{ID: e.ID, At: a.now, Refused: err})
 			break
 		}
-		n.Target, n.Machine = e.Target, e.Machine
+		n.Target, n.Machine, n.Console = e.Target, e.Machine, e.Console
 		n.Slots[0].Phase = Preparing
 		*a.n = n
 		a.replying = &replying{Reply: Reply{ID: e.ID, At: a.now}}

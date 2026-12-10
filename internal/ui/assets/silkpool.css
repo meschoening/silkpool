@@ -116,6 +116,7 @@ legend { padding: 0; }
 .inp { background: var(--surface); border: 1px solid var(--hairline); border-radius: 6px; height: 28px; padding: 0 8px; min-width: 0; }
 .inp:focus { outline: 2px solid var(--fill-2); border-color: var(--tertiary); }
 select.inp { padding: 0 4px; }
+.inp.is-short { width: 72px; }
 .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 22px; }
 .copy { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 10px; border-radius: 7px; background: var(--fill); font-family: var(--mono); font-size: 12px; overflow: hidden; }
 .copy span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -282,13 +283,23 @@ fieldset.ed-r > legend { position: absolute; left: 0; top: 50%; transform: trans
 .tg .btns { gap: 12px; }
 .tg form { display: inline; }
 .lines { display: grid; gap: 4px; margin-top: 8px; }
+/* Settings: a connection's authorized users, each removable, and the
+   form that adds more. */
+.users { display: grid; gap: 6px; margin-top: 8px; }
+.users form.mark { display: inline-flex; }
+.users form.btns { display: flex; }
 .adder { display: grid; gap: 10px; padding: 12px 0; border-top: 1px solid var(--hairline-2); }
+/* The jobs waiting for the pool, above the targets. */
+.waiting { display: grid; gap: 4px; padding-bottom: 18px; }
+.jobs { list-style: none; margin: 0; padding: 0; }
+.job { display: grid; gap: 2px; padding: 10px 0; border-top: 1px solid var(--hairline-2); overflow-wrap: anywhere; }
+.job a { text-decoration: none; }
 
 /* Activity: history, newest first, by day. Each entry has its time,
    with the late mark, its node, then what happened and its origin. */
 .filters { flex-wrap: wrap; margin-bottom: 6px; }
 .evs { list-style: none; margin: 0; padding: 0; }
-.ev { display: grid; grid-template-columns: 76px 112px minmax(0, 1fr); gap: 10px; padding: 7px 0; border-top: 1px solid var(--hairline-2); align-items: baseline; }
+.ev { display: grid; grid-template-columns: 96px 112px minmax(0, 1fr); gap: 10px; padding: 7px 0; border-top: 1px solid var(--hairline-2); align-items: baseline; }
 .ev time { color: var(--tertiary); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ev-late { color: var(--secondary); cursor: help; }
 .ev-n { font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
@@ -303,7 +314,7 @@ fieldset.ed-r > legend { position: absolute; left: 0; top: 50%; transform: trans
 .older { margin-top: 12px; gap: 14px; }
 /* One node's history leaves out the node. Nodes ends with the pool's
    recent activity, and a node's left column with its history. */
-.evs.is-bare .ev { grid-template-columns: 76px minmax(0, 1fr); }
+.evs.is-bare .ev { grid-template-columns: 96px minmax(0, 1fr); }
 .recent { max-width: 760px; }
 .recent > .row { margin-top: 28px; }
 .hist { margin-top: 14px; }
@@ -312,6 +323,8 @@ fieldset.ed-r > legend { position: absolute; left: 0; top: 50%; transform: trans
   .cols { grid-template-columns: minmax(0, 1fr); }
   .page { padding: 16px 16px 96px; }
   .fleet th:nth-child(5), .fleet td:nth-child(5), .fleet th:nth-child(6), .fleet td:nth-child(6) { display: none; }
-  .ev { grid-template-columns: 64px minmax(0, 1fr); row-gap: 0; }
+  /* A time's zone wraps below it on a phone. */
+  .ev, .evs.is-bare .ev { grid-template-columns: 64px minmax(0, 1fr); row-gap: 0; }
+  .ev time { white-space: normal; }
   .ev .ev-n, .ev .ev-t { grid-column: 2; }
 }

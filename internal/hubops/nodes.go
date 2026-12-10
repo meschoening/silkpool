@@ -30,14 +30,35 @@ type Node struct {
 	State     string    `json:"state,omitempty"`
 	Connected bool      `json:"connected"`
 	Seen      time.Time `json:"seen,omitzero"`
-	Target    string    `json:"target,omitempty"`
-	Labels    []string  `json:"labels,omitempty"`
+	// Target is the node's target, which every slot SlotTargets don't
+	// name runs jobs for.
+	Target      string       `json:"target,omitempty"`
+	SlotTargets []SlotTarget `json:"slot_targets,omitempty"`
+	Labels      []string     `json:"labels,omitempty"`
 	// Jobs are the jobs its runners held, as it last reported them.
 	Jobs []string `json:"jobs,omitempty"`
 	// Removing reports that its removal has started, and Removed when it
 	// became a tombstone.
 	Removing bool      `json:"removing,omitempty"`
 	Removed  time.Time `json:"removed,omitzero"`
+}
+
+// A SlotTarget is a target some of a node's slots run jobs for instead
+// of the node's own, with the slots by number.
+type SlotTarget struct {
+	Slots  []int  `json:"slots"`
+	Target string `json:"target"`
+}
+
+// Targets returns the node's targets in words, such as
+// "acme/web · slots 2-3: acme/api", or
+// "No target".
+func (n Node) Targets() string {
+	var slots []wording.SlotsTarget
+	for _, t := range n.SlotTargets {
+		slots = append(slots, wording.SlotsTarget{Slots: node.SlotsOf(t.Slots...), Target: t.Target})
+	}
+	return wording.Targets(n.Target, slots)
 }
 
 // Platform returns the node's platform in words, "Windows · x64" or
@@ -96,16 +117,27 @@ func (o *Ops) Rename(ctx context.Context, from node.Origin, name, to string) (No
 	})
 }
 
-// SetTarget gives the node named name the target written as target.
-// Its runners are retired and minted again there, busy ones once their
-// jobs end.
-func (o *Ops) SetTarget(ctx context.Context, from node.Origin, name, target string) (NodeChange, error) {
+// SetTarget gives the node named name the target written as target: for
+// every slot if slots is nil, and otherwise for the slots it writes, as
+// node.ParseSlots reads them, which a blank one doesn't. Its runners are
+// retired and minted again, busy ones once their jobs end.
+func (o *Ops) SetTarget(ctx context.Context, from node.Origin, name, target string, slots *string) (NodeChange, error) {
+	var set node.SlotSet
+	if slots != nil {
+		var err error
+		if set, err = node.ParseSlots(*slots); err != nil {
+			return NodeChange{}, refuse("invalid-slots", "%s", err)
+		}
+	}
 	return o.change(ctx, name, func(h hubstore.Hub, n pool.Node) (hubstore.Event, error) {
 		t, err := findTarget(h, target)
-		if err != nil || n.Target == t.Key {
+		if err != nil {
 			return nil, err
 		}
-		return pool.Retarget{Node: n.ID, Target: t.Key, Origin: from}, nil
+		if key, others := n.Retargeted(t.Key, set); key == n.Target && slices.Equal(others, n.SlotTargets) {
+			return nil, nil
+		}
+		return pool.Retarget{Node: n.ID, Target: t.Key, Slots: set, Origin: from}, nil
 	})
 }
 
@@ -204,6 +236,9 @@ func nodeOf(h hubstore.Hub, n pool.Node) Node {
 	out := Node{
 		ID: n.ID, Name: n.Name, Connected: n.Connected, Target: n.Target,
 		Labels: slices.Clone(h.Labels[n.ID]), Removing: n.Removing,
+	}
+	for _, t := range n.SlotTargets {
+		out.SlotTargets = append(out.SlotTargets, SlotTarget{Slots: t.Slots.Numbers(), Target: t.Target})
 	}
 	if !n.Seen.IsZero() {
 		out.Seen = n.Seen.UTC()

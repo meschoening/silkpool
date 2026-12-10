@@ -55,6 +55,14 @@ type Slots struct {
 	// them.
 	clock    func() time.Time
 	cleaning func(context.Context) error
+	// makingCache stands in for makeCache, which needs root, making a
+	// target's data folder, or is nil for it. Only tests set it.
+	makingCache func(folder string) error
+
+	// cache is what the slots know of the node's cache (#381).
+	cache cacheState
+	// authorized is the node's list of authorized users (ADR 0021).
+	authorized authorizedList
 
 	// surveying is held while the shared places are worked out, so that
 	// surveys take turns. resurveying is set while a survey a check

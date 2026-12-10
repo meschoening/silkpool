@@ -15,7 +15,8 @@ import (
 
 // The panel's forms, from the shared UI package's parts and the panel's
 // own: the verbs and Emergency stop, the slot-limit stepper, auto-resume's
-// switch and editor, and a notice's Dismiss. Each sends its command to
+// switch and editor, a notice's Dismiss, a desktop job's Approve and
+// Deny, and a Mac's Desktop jobs switches. Each sends its command to
 // the agent through the panel's Sender, with the revision the panel
 // showed where the command takes one, and answers with the panel, which
 // says what came of it if it didn't apply. Revisions and
@@ -113,6 +114,48 @@ func (p *Panel) dismiss(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.deliver(w, r, func(ctx context.Context) (control.Reply, error) { return p.send.Dismiss(ctx, []int64{id}) })
+}
+
+// answerJob approves or denies the desktop job a notice asks about.
+func (p *Panel) answerJob(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PostFormValue("notice"), 10, 64)
+	approve := r.PostFormValue("approve")
+	if err != nil || approve != "1" && approve != "0" {
+		http.Error(w, "That isn't an answer to one of the node's notices.", http.StatusBadRequest)
+		return
+	}
+	p.deliver(w, r, func(ctx context.Context) (control.Reply, error) { return p.send.Answer(ctx, id, approve == "1") })
+}
+
+// desktop turns desktop jobs on, as whoever is signed in at the console,
+// which is the tray's own account, based on the revision the panel
+// showed, or off, which always applies (ADR 0022).
+func (p *Panel) desktop(w http.ResponseWriter, r *http.Request) {
+	if r.PostFormValue("on") == "" {
+		p.sendCommand(w, r, availability.SetDesktop{})
+		return
+	}
+	p.mu.Lock()
+	account := p.shown.node.Console
+	if account == "" {
+		p.say(wording.TrayDesktopAccountless)
+	}
+	p.mu.Unlock()
+	if account == "" {
+		p.answer(w)
+		return
+	}
+	p.sendCommand(w, r, availability.SetDesktop{Base: revision(r), On: true, Account: account})
+}
+
+// desktopAuto turns running desktop jobs without asking on, based on the
+// revision the panel showed, or off, which always applies.
+func (p *Panel) desktopAuto(w http.ResponseWriter, r *http.Request) {
+	e := availability.SetDesktopAuto{On: r.PostFormValue("on") != ""}
+	if e.On {
+		e.Base = revision(r)
+	}
+	p.sendCommand(w, r, e)
 }
 
 // revision is the node's revision the form was read at.

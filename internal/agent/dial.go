@@ -213,6 +213,8 @@ func handshake(ctx context.Context, ws *websocket.Conn, protocol int, platform r
 		Node:      s.Node,
 		Platform:  platform,
 		Signature: wire.Sign(key, challenge.Nonce, s.Node, s.Hub.ID),
+		// This agent runs only authorized users' jobs (ADR 0021).
+		Authorized: true,
 	})
 	if err != nil {
 		return nil, err

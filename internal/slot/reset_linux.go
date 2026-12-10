@@ -37,7 +37,10 @@ import (
 //     log names (copyLogs).
 //  3. Delete the runner root whole, with the runner's credential files,
 //     _diag and _work. PrivateTmp= gave the unit its own /tmp and
-//     /var/tmp, which systemd deleted with it.
+//     /var/tmp, which systemd deleted with it. Delete its container
+//     engine's folder too (#380), with the containers, volumes and
+//     networks its jobs made: its unit, which the first step stopped with
+//     the runner's, held every process of theirs.
 //  4. Forget the slot's runner, so that it counts as idle.
 //
 // What every slot shares, the account's home, its scheduled work and its
@@ -49,7 +52,7 @@ import (
 // can't write outside its own folders and the home, so the set is empty.
 func (s *Slots) Reset(ctx context.Context, n int) []node.Event {
 	run, err := s.reset(ctx, n, time.Now())
-	events := []node.Event{node.LogsCopied{Slot: n, Run: run}}
+	events := []node.Event{node.LogsCopied{Slot: n, Run: run.Run, Refused: run.Refused}}
 	if err != nil {
 		return append(events, node.ResetFailed{Slot: n, Detail: detail(err)})
 	}
@@ -59,8 +62,8 @@ func (s *Slots) Reset(ctx context.Context, n int) []node.Event {
 	return append(events, node.SlotReset{Slot: n})
 }
 
-func (s *Slots) reset(ctx context.Context, n int, now time.Time) (node.Run, error) {
-	var run node.Run
+func (s *Slots) reset(ctx context.Context, n int, now time.Time) (diagRead, error) {
+	var run diagRead
 	a, err := s.owner()
 	if err != nil {
 		return run, fmt.Errorf("slot %d's reset couldn't read the service account: %w", n, err)
@@ -72,6 +75,7 @@ func (s *Slots) reset(ctx context.Context, n int, now time.Time) (node.Run, erro
 		{"stop its units", func() error { return s.stopUnits(ctx, n) }},
 		{"copy its runner's logs", func() (err error) { run, err = s.copyLogs(n, a.uid, now); return err }},
 		{"delete its runner root", func() error { return os.RemoveAll(s.RunnerRoot(n)) }},
+		{"delete its container engine's folder", func() error { return os.RemoveAll(s.Engine(n)) }},
 		{"mark the service account for its clean", func() error { return s.markForClean(now) }},
 	}
 	for _, step := range steps {
@@ -86,7 +90,8 @@ func (s *Slots) reset(ctx context.Context, n int, now time.Time) (node.Run, erro
 	return run, nil
 }
 
-// stopUnits stops and kills each of slot n's runner units, and waits
+// stopUnits stops and kills each of slot n's runner units, and their
+// container engines' (#380), and waits
 // until every one of them has ended, or is gone.
 func (s *Slots) stopUnits(ctx context.Context, n int) error {
 	units, err := s.units(ctx, n)
@@ -395,7 +400,7 @@ func (s *Slots) units(ctx context.Context, n int) ([]string, error) {
 		JobType                                         string
 		JobPath                                         dbus.ObjectPath
 	}
-	patterns := []string{fmt.Sprintf("%s-slot%d-*.service", s.Name, n)}
+	patterns := []string{fmt.Sprintf("%s-slot%d-*.service", s.Name, n), s.engineUnit(n, "*")}
 	if err := s.manager(ctx, "ListUnitsByPatterns", []string{}, patterns).Store(&units); err != nil {
 		return nil, fmt.Errorf("can't list its units: %w", err)
 	}

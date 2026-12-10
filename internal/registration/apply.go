@@ -190,7 +190,7 @@ func (a *applying) requested(e RunnerRequested) {
 		return
 	}
 	prefix := e.NodeName + "-" + strconv.Itoa(e.Slot)
-	a.r.Runners = append(a.r.Runners, Record{Name: a.name(prefix, e.Random), Node: e.Node, Slot: e.Slot, Target: e.Target})
+	a.r.Runners = append(a.r.Runners, Record{Name: a.name(prefix, e.Random), Node: e.Node, Slot: e.Slot, Target: e.Target, Desktop: e.Desktop})
 	if c.Reconciled {
 		a.generate(&a.r.Runners[len(a.r.Runners)-1])
 	}
@@ -229,7 +229,7 @@ func (a *applying) generated(rec *Record, id int64) {
 		a.stale(rec)
 	default:
 		rec.Phase = Delivering
-		a.emit(Granted{Node: rec.Node, Slot: rec.Slot, Runner: rec.Name})
+		a.emit(Granted{Node: rec.Node, Slot: rec.Slot, Runner: rec.Name, Desktop: rec.Desktop})
 		if rec.Retiring {
 			a.delete(rec)
 		}
@@ -409,7 +409,7 @@ func (a *applying) delete(rec *Record) {
 // generate asks GitHub for rec's JIT config.
 func (a *applying) generate(rec *Record) {
 	rec.Phase = Minting
-	a.emit(GenerateJITConfig{Node: rec.Node, Runner: rec.Name, Target: rec.Target})
+	a.emit(GenerateJITConfig{Node: rec.Node, Runner: rec.Name, Target: rec.Target, Desktop: rec.Desktop})
 }
 
 // suffixChars are the characters of a name's random suffix, in order.

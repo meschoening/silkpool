@@ -30,13 +30,21 @@ sudo silkpool enroll <code>
 
 A code works once, for 24 hours. The Mac enrolls under its host name, unless you give `--name`. A new node is **Paused indefinitely**, with auto-resume off and one slot.
 
-A node runs jobs for one **target**: the repository, or the organization's runner group, where its runners register. The Mac enrolls with the Hub's default target. The first target the Hub gets, in the last step of its setup, becomes the default, and `sudo silkpool-hub target default <target>` changes it. A node that enrolls while the Hub has no target has none, and `silkpool resume` refuses it, with "The node has no target: choose a target first." To give it one, finish the Hub's setup, or add a target on the dashboard's **Targets** page, and choose the node's target on its page there, under **Runs jobs for**, or on the Hub's machine:
+A node runs jobs for a **target**: the repository, or the organization's runner group, where its runners register. The Mac enrolls with the Hub's default target. The first target the Hub gets, in the last step of its setup, becomes the default, and `sudo silkpool-hub target default <target>` changes it. A node that enrolls while the Hub has no target has none, and `silkpool resume` refuses it, with "The node has no target: choose a target first." To give it one, finish the Hub's setup, or add a target on the dashboard's **Targets** page, and choose the node's target on its page there, under **Runs jobs for**, or on the Hub's machine:
 
 ```sh
 sudo silkpool-hub node set-target <node> <target>
 ```
 
 `sudo silkpool-hub target list` lists the Hub's targets.
+
+A node can run jobs for more than one target, one for each slot. An organization's runner group can cover many of its repositories, but a personal account has no runner groups, so this is how one node serves two of your repositories. Give a slot, or a range of them, a target of its own on the node's dashboard page, under **Slots**, or on the Hub's machine:
+
+```sh
+sudo silkpool-hub node set-target <node> <target> --slots 2-3
+```
+
+Slots you don't name keep the target they have, and `set-target` without `--slots` gives every slot the one target again. A slot runs jobs for its one target, so the node needs a slot limit of at least 2 to take jobs for two targets, and a slot above the slot limit takes none. Every target of a node must belong to one GitHub account, since the slots on a machine aren't kept apart from each other: the Hub refuses another account's target. `sudo silkpool-hub node list` shows each node's targets, and its slots' own.
 
 Check its auto-resume and its slot limit, in the tray app or with the CLI, as [Everyday use](everyday-use.md) says, then put it on duty:
 
@@ -54,7 +62,7 @@ silkpool resume
 | `/Applications/Silkpool.app` | the tray app |
 | `/Library/LaunchDaemons/io.github.meschoening.silkpool.agent.plist` | the agent's launchd job, which runs at boot and is restarted if it stops. It idles until the Mac is enrolled. |
 | `/Library/LaunchAgents/io.github.meschoening.silkpool.tray.plist` | starts the tray app when an administrator signs in |
-| `/var/db/silkpool` | the agent's state, in `state`, only root's; the runner application's installs; each slot's folder; and the service account's home |
+| `/var/db/silkpool` | the agent's state, in `state`, only root's; the runner application's installs; each slot's folder; the service account's home; and the cache, while it's on |
 | `/Library/Logs/Silkpool` | the agent's log, and each runner's logs, only root's |
 | `/var/run/silkpool` | the CLI's socket |
 | `_silkpool` | Silkpool's service account, the account every slot runs as |
@@ -65,15 +73,64 @@ The package's receipt is `io.github.meschoening.silkpool`. Login Items lists the
 
 Every slot runs its jobs as Silkpool's service account, `_silkpool`: a role account that can't log in, isn't an administrator, and has no password. It's made when Silkpool is installed and deleted when it's uninstalled. Each slot's jobs run as a launchd job of their own.
 
+- **Only authorized GitHub users' jobs run.** A job runs only if the user it's for, the user who started or re-ran it and, for a pull request, the pull request's author are all on the list of authorized users of its target's GitHub connection. Otherwise the slot ends the job before any of its steps, `if: always()` ones included, GitHub marks it failed, and the Hub's Activity names who wasn't listed. The list starts as you: see [Authorized users](install-hub-linux.md#authorized-users). It doesn't defend against a compromised dependency or action in a listed user's own code, or a listed user's stolen token. A node whose Hub sends no list, as an older Hub doesn't, takes no jobs, and shows Degraded until the Hub is upgraded.
 - **Defended:** a job can't change the agent or its state. When its runner ends, nothing of the job is left running in its slot, and nothing in the slot's folders carries over to the next job.
 - **Not defended:** kernel or OS privilege-escalation exploits, what a job can reach on your network, and one slot's job against another slot's on the same Mac. Since every slot runs as one account, a job can signal another slot's processes, and may reach its files. That's accepted because every slot on a node serves the same operator.
 - **Cleaned when every slot is idle:** the service account's home, its temporary folders, what it scheduled with `cron` or `at`, and any process it still has outside a slot. Until then, what a job leaves in those can reach a later job on any slot.
 - **The exposure check** runs as the service account whenever a slot is prepared, before it gets a runner. If the account could change something in the folders of the Mac's software, or open something it shouldn't, every slot closes and the node shows Degraded, "Slot can see files outside its own", naming the path. Fix its permissions or move it.
-- **Jobs a slot can't run:** anything that needs a signed-in desktop session.
-- **No caches are kept on purpose.** Use GitHub's `actions/cache` instead.
+- **Jobs a slot can't run:** anything that needs a signed-in desktop session, such as opening an app's window, unless you turn on [desktop jobs](#desktop-jobs), which run in your own session instead.
+- **Nothing else outlives a job, unless you turn the cache on.** Use GitHub's `actions/cache`, or turn on [the node's cache](#the-cache).
 - Silkpool's runners never serve public repositories.
 
 **Emergency stop** stops the node's running jobs. GitHub marks each one failed, and the node stays Paused indefinitely until you resume it. [Everyday use](everyday-use.md#emergency-stop) gives it in the tray app, the CLI and the dashboard.
+
+## The cache
+
+The cache is a folder that outlives jobs, for builds that need a warm disk to be fast. It's off until you turn it on:
+
+```sh
+silkpool cache on                                  # with a 50 GB cap
+silkpool cache on --cap 100GB
+silkpool cache on --folder /Library/SilkpoolCache
+silkpool cache                                     # its cap, its size, and where it is
+silkpool cache empty
+silkpool cache off
+```
+
+The node's page on the dashboard has the same controls, except the folder.
+
+- **Jobs find it as `$SILKPOOL_CACHE`.** Point build caches there, such as `CARGO_TARGET_DIR`, `UV_CACHE_DIR` or npm's cache. `$RUNNER_TOOL_CACHE` is in it too, so the `setup-*` actions keep what they download.
+- **One folder for each repository or runner group the node serves.** Every slot serving it shares the folder, and may write to it at the same moment as another slot. Use tools that lock what they share, as cargo, uv and npm do, or give each job's entries names of their own.
+- **Another target's jobs never see it.** When the node stops serving a target, its folder is deleted before any other target's next job, which waits until no slot is running a job.
+- **What it trusts:** any job of the target, from any branch or pull request, can change what later jobs of that target read. That's more than `actions/cache` allows, which keeps a pull request's cache from its base branch. Silkpool's runners only serve private repositories, so anyone who can start a job can already push code.
+- **What it costs:** up to its cap in disk. Past the cap, whole top-level entries of the folder go, least recently used first, once no slot is running a job. Between those moments it can grow past the cap. Its size is measured then too, and shown in `silkpool status` and on the node's page.
+- **Where it lives:** `/var/db/silkpool/cache`, unless you name a folder with `--folder`. Silkpool makes that folder, so it mustn't be there yet, and it can't be in `/var/db/silkpool` or `/Library/Logs/Silkpool`. Every folder above it must be one only root can change, so `/tmp`, `/var` (a link) and `/Library/Caches` won't do, and it can't be in `/Applications`, `/opt` or `/usr`. On another volume, such as `/Volumes/Build/SilkpoolCache`, the volume must not ignore ownership, which macOS does by default for an external disk: untick **Ignore ownership on this volume** in its Get Info window.
+- **If its disk goes missing,** no slot gets a runner until it's back, since what's on it may be another target's. The node's page and `silkpool cache` say so.
+- **Emptying it** with `silkpool cache empty` or the dashboard deletes everything in it once no slot is running a job. **Turning it off** deletes the folder then, and so does removing the node. Emergency stop leaves it alone.
+
+## Desktop jobs
+
+Opening an app's window needs a signed-in desktop session: XCUITest, an Electron or Tauri launch smoke, anything that screenshots its own UI. A slot's jobs run as `_silkpool`, which can't sign in, so they can't. **Desktop jobs** run in your own session instead, **as you**. They're off until you turn them on, at the Mac itself:
+
+```sh
+silkpool desktop on                       # in your own session
+sudo silkpool desktop on --account sam    # in another account's: root alone may offer it
+silkpool desktop                          # whether they're on, and as whom
+silkpool desktop approve                  # let the waiting desktop job run
+silkpool desktop deny
+silkpool desktop auto on                  # run them without asking
+silkpool desktop off
+```
+
+The tray app has the same switches. The dashboard shows them, and can turn them off, but never on: a Hub that's been taken over can't make your Mac run jobs as you.
+
+- **Slot 1 becomes the desktop slot,** inside the slot limit: with a limit of 3, that's 2 ordinary slots and the desktop slot. Its runner carries the label `silkpool-desktop` *in place of* `silkpool`, so a job asks for it with `runs-on: [silkpool-desktop, macos, arm64]`. Ordinary jobs never land on it, and desktop jobs never land on an ordinary slot. It carries none of the node's custom labels, so `self-hosted` can't bring other jobs there.
+- **It runs only while that account is signed in at the console.** While it isn't, the desktop slot holds no runner, and desktop jobs wait on GitHub. A job's windows open on the screen, and some tests, such as XCUITest, fail while the screen is locked.
+- **Each desktop job waits for you,** before its first step. The tray shows a notification, and the notice "*job* waits for your approval" shows in the tray, on the node's page and in `silkpool status`, with **Approve** and **Deny**. A job nobody answers within an hour is denied, and GitHub marks it failed. With `silkpool desktop auto on`, they run without asking.
+- **What it costs:** Silkpool's promise that a job can't read or change your files doesn't hold for the desktop slot. A desktop job, or a compromised dependency or action in your own code, can do anything you can: read your files, your browser's data, and the keychain items any app may read. Only authorized users' jobs run, and you approve each one unless you've turned that off, but approving a job trusts everything it runs.
+- **A light fence:** the runner starts under a Seatbelt profile that keeps what the job runs itself, such as an npm `postinstall`, from reading `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.gnupg` and your keychains, and from writing `~/Library/LaunchAgents` or your shell's startup files. Anything launchd starts for the job runs outside it: an app it opens with `open`, or an XPC service inside the app it built.
+- **What the reset clears:** the job's launchd job and everything still running from the slot's folder, such as the app it built, and the slot's runner root and temporary folder. Nothing else of yours is deleted, since the reset can't tell the job's files from yours. If the job added a LaunchAgent, a crontab line or a login item, the notice "Desktop job left something" names it, for you to remove. Apps it opened from `/Applications` stay open, and what it wrote elsewhere in your home stays.
+- **With the cache on,** the desktop slot gets a folder of its own for each target, which you own, under the same cap. It never shares `_silkpool`'s folder, so an ordinary job can't leave something there that a desktop job then runs as you.
 
 ## The machine's resources
 

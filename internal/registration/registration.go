@@ -51,6 +51,9 @@ type Record struct {
 	Slot int
 	// Target is the target it registers in, as the Hub keys it.
 	Target string
+	// Desktop reports that it's for a node's desktop slot, so it carries
+	// the desktop label in place of the pool label (ADR 0022).
+	Desktop bool
 	// ID is GitHub's id for the registration, or 0 until the Hub has it.
 	ID    int64
 	Phase Phase

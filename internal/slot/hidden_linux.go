@@ -35,6 +35,13 @@ type view struct {
 	Mounts []string
 	// Root and Slots list the names in the layout's Root and Root/slots.
 	Root, Slots []string
+	// CacheRoot is the root folder Silkpool made for the cache, or empty
+	// if there's none, and Cache lists the names in it, one for each
+	// target's folder. Served names the one whose target's folder a slot
+	// gets (cacheKey), or is empty while there's none.
+	CacheRoot string
+	Cache     []string
+	Served    string
 	// Homes lists the entries in /home.
 	Homes []entry
 }
@@ -47,7 +54,8 @@ type entry struct {
 
 // hidden returns the paths slot n's unit hides, sorted: the system D-Bus
 // socket, the layout's Logs and Hidden, everything in Root but the
-// service account's home and slot n's folder, and every entry or mount
+// service account's home, slot n's folder and the cache's folder that's
+// served (#381), and every entry or mount
 // at the top of the file system outside the OS folders (outside). Every
 // slot runs as the one service account, so the account could reach
 // another slot's folder; its unit hides it. For n 0, the machine's
@@ -57,8 +65,19 @@ func (l Layout) hidden(n int, v view) []string {
 	paths = append(paths, l.Hidden...)
 	paths = append(paths, v.outside()...)
 	for _, name := range v.Root {
-		if name != "slots" && name != filepath.Base(l.Home()) {
-			paths = append(paths, filepath.Join(l.Root, name))
+		if p := filepath.Join(l.Root, name); name != "slots" && name != filepath.Base(l.Home()) && p != v.CacheRoot {
+			paths = append(paths, p)
+		}
+	}
+	switch {
+	case v.CacheRoot == "":
+	case v.Served == "":
+		paths = append(paths, v.CacheRoot)
+	default:
+		for _, name := range v.Cache {
+			if name != v.Served {
+				paths = append(paths, filepath.Join(v.CacheRoot, name))
+			}
 		}
 	}
 	for _, name := range v.Slots {
@@ -115,6 +134,11 @@ func (l Layout) look() (view, error) {
 	}
 	if v.Slots, err = names(filepath.Join(l.Root, "slots")); err != nil {
 		return v, err
+	}
+	if v.CacheRoot = l.madeRoot(); v.CacheRoot != "" {
+		if v.Cache, err = names(v.CacheRoot); err != nil {
+			return v, err
+		}
 	}
 	homes, err := os.ReadDir("/home")
 	if os.IsNotExist(err) {

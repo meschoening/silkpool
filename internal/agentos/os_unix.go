@@ -15,10 +15,11 @@ import (
 )
 
 // slotsOS is what the OS needs of a Linux or macOS node's slots to link
-// a runner's root: Owner is the service account's UID and primary
-// group, which the root's links to its install are given.
+// a runner's root: Owner is the UID and primary group of the account slot
+// n's runners run as, the service account's or a Mac's desktop account's
+// (ADR 0022), which the root's links to its install are given.
 type slotsOS interface {
-	Owner(ctx context.Context) (uid, gid int, err error)
+	Owner(ctx context.Context, n int) (uid, gid int, err error)
 }
 
 // installsOS is the installs' Link on Linux and macOS, which gives a
@@ -30,9 +31,9 @@ type installsOS interface {
 // link builds the runner's root from links to its install, the service
 // account's. It returns the reason a failure fails the runner with.
 func (o *OS) link(e agent.Listen) (node.Reason, error) {
-	uid, gid, err := o.c.Slots.Owner(o.ctx)
+	uid, gid, err := o.c.Slots.Owner(o.ctx, e.Slot)
 	if err != nil {
-		return node.SlotCantStart, fmt.Errorf("can't find the service account: %w", err)
+		return node.SlotCantStart, fmt.Errorf("can't find the account the slot's runners run as: %w", err)
 	}
 	if err := o.c.Installs.Link(e.Version, o.c.Slots.RunnerRoot(e.Slot), uid, gid); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {

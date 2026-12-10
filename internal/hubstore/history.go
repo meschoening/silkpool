@@ -8,7 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meschoening/silkpool/internal/node"
 	"github.com/meschoening/silkpool/internal/pool"
+	"github.com/meschoening/silkpool/internal/store"
 )
 
 // The dashboard's Activity reads history a page at a time, newest
@@ -55,17 +57,29 @@ type HistoryPage struct {
 }
 
 // filterKinds are the stored kinds of entry under each Activity filter,
-// as pool.Entry.Filter maps them. A node's kinds are package store's,
+// as pool.Entry.Filter maps them, though Commands leaves out
+// auto-resume's applied commands. A node's kinds are package store's,
 // which it writes for each node.Happening.
 var filterKinds = map[pool.Filter][]string{
 	pool.FilterCommands:    {"applied-command", removalStarted},
-	pool.FilterJobs:        {"job"},
+	pool.FilterJobs:        {"job", "desktop-job-answered"},
 	pool.FilterProblems:    {"degraded-began", "degraded-ended", "notice-raised", "runner-version-refused", connectionRefused},
 	pool.FilterConnections: {connectionGap, hubStarted, signedIn, signInRefused},
 	pool.FilterSettings: {enrollment, tombstoned, lostTarget, regainedTarget, runnerVersionChanged,
 		codeMade, codeRevoked, addedTarget, removedTarget, renamed, retargeted,
-		labelsChanged, poolLabelChanged, connectionAdded, keepHistoryChanged},
+		labelsChanged, poolLabelChanged, connectionAdded, authorizedUsersSet, keepHistoryChanged},
 }
+
+// autoResume is the stored surface of an auto-resume's origin. Commands
+// leaves its applied commands out, as pool.Entry.Filter does, since no
+// one sent them.
+var autoResume = func() string {
+	o, err := store.FromOrigin(node.Origin{Surface: node.AutoResume})
+	if err != nil {
+		panic(err)
+	}
+	return o.Surface
+}()
 
 // secondOf is the second of a stored time: its first 19 characters,
 // "2006-01-02T15:04:05".
@@ -86,6 +100,10 @@ func (s *Store) HistoryPage(q HistoryQuery) (HistoryPage, error) {
 		where = append(where, "kind IN (?"+strings.Repeat(", ?", len(kinds)-1)+")")
 		for _, k := range kinds {
 			args = append(args, k)
+		}
+		if q.Filter == pool.FilterCommands {
+			where = append(where, "json_extract(origin, '$.surface') IS NOT ?")
+			args = append(args, autoResume)
 		}
 	}
 	if q.Node != "" {

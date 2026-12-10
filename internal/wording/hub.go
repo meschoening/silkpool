@@ -197,6 +197,11 @@ func Platform(os, arch string) string {
 	return name + " · " + arch
 }
 
+// Machine is an OS's name and version, as a node's agent reports it,
+// and an architecture, as runner labels name it, in words:
+// "macOS 27.2.1 · arm64".
+func Machine(osVersion, arch string) string { return osVersion + " · " + arch }
+
 // UnknownPlatform is the platform of a node whose agent stated one
 // Silkpool doesn't support, in place of whatever it stated.
 const UnknownPlatform = "Unknown platform"

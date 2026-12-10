@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meschoening/silkpool/internal/authorized"
 	"github.com/meschoening/silkpool/internal/availability"
 	"github.com/meschoening/silkpool/internal/node"
 	"github.com/meschoening/silkpool/internal/pool"
@@ -16,7 +17,8 @@ import (
 // from variant A of "Prototype the Hub dashboard" and the kinds of entry
 // of "Define Silkpool's events, audit trail, notices and redaction":
 // each line has its time, what happened, and its origin. Only a Degraded
-// episode's start is amber, and only Emergency stop is red.
+// episode's start and a refused job (ADR 0021) are amber, and only
+// Emergency stop is red.
 
 // A HistoryLine is one entry of history in words.
 type HistoryLine struct {
@@ -56,6 +58,9 @@ func (c Clock) History(e pool.Entry, name string) HistoryLine {
 		}
 	case node.Job:
 		l.Text, l.Detail, l.Link = job(x), OutOfMemory(x, name), x.Run.Link()
+		if x.Refused != nil {
+			l.Text, l.Detail, l.Tone = refusedJob(x), Refusal(*x.Refused), "amber"
+		}
 	case node.DegradedBegan:
 		title, _ := Reason(node.Failure{Reason: x.Reason})
 		l.Text, l.Detail, l.Tone = "Degraded: "+title, Sentence(x.Detail), "amber"
@@ -74,6 +79,8 @@ func (c Clock) History(e pool.Entry, name string) HistoryLine {
 		}
 	case node.NoticeRaised:
 		l.Text, l.Detail = notice(x.Notice)
+	case node.DesktopJobAnswered:
+		l.Text, l.From = answered(x, name)
 	case node.RunnerVersionRefused:
 		l.Text = fmt.Sprintf("GitHub refused runner version %s", x.Version)
 		if x.Slot > 0 {
@@ -120,9 +127,16 @@ func (c Clock) History(e pool.Entry, name string) HistoryLine {
 	case pool.Renamed:
 		l.Text = fmt.Sprintf("Renamed from %s to %s", x.From, x.To)
 	case pool.Retargeted:
-		l.Text = "Target set to " + Quote(x.To)
-		if x.From != "" {
-			l.Text = fmt.Sprintf("Target changed from %s to %s", Quote(x.From), Quote(x.To))
+		whose := "Target"
+		if x.Slots != 0 {
+			whose = "Target of " + Slots(x.Slots)
+		}
+		l.Text = fmt.Sprintf("%s set to %s", whose, Quote(x.To))
+		switch {
+		case x.Slots == 0 && x.From == x.To:
+			l.Text = fmt.Sprintf("Every slot's target set to %s", Quote(x.To))
+		case x.From != "":
+			l.Text = fmt.Sprintf("%s changed from %s to %s", whose, Quote(x.From), Quote(x.To))
 		}
 	case pool.LabelsChanged:
 		l.Text = labels(x.From, x.To)
@@ -133,6 +147,8 @@ func (c Clock) History(e pool.Entry, name string) HistoryLine {
 		}
 	case pool.GitHubConnectionAdded:
 		l.Text = "Added the GitHub connection " + x.Account
+	case pool.AuthorizedUsersSet:
+		l.Text = authorizedUsers(x)
 	case pool.KeepHistoryChanged:
 		l.Text = fmt.Sprintf("History kept %s, instead of %s", keeping(x.To), keeping(x.From))
 	case pool.SignedIn:
@@ -183,13 +199,52 @@ func command(c node.AppliedCommand) string {
 		return fmt.Sprintf("Slot limit set to %d", x.To)
 	case availability.SetBudget:
 		return "Budget set to " + budgetTo(c.Budget)
+	case availability.SetCache:
+		return "Cache set to " + CacheSetting(availability.Cache{On: true, Cap: x.Cap, Folder: x.Folder})
+	case availability.TurnOffCache:
+		return "Cache turned off"
+	case availability.EmptyCache:
+		return "Cache emptying asked for"
+	case availability.SetContainers:
+		if x.On {
+			return "Containers turned on"
+		}
+		return "Containers turned off"
+	case availability.SetDesktop, availability.SetDesktopAuto:
+		return desktopCommand(x)
 	}
 	return fmt.Sprintf("Applied %T", c.Event)
 }
 
 // job is a job's entry in words: "Ran build (linux) #262 in 12 min ·
 // Failed", or "Job build (linux) #262 was interrupted after 12 min". A
-// job's name keeps its own case.
+// job's name keeps its own case. A name whose first word is "job" says
+// so itself, "job #306 was interrupted", rather than "Job job #306",
+// and a job with no name is "A job".
+// refusedJob is the entry of a job the job-started hook refused (ADR
+// 0021): "Refused job build #306".
+func refusedJob(j node.Job) string {
+	name := j.Name
+	if name == "" {
+		name = "a job"
+	}
+	if j.Run.Number > 0 {
+		name = fmt.Sprintf("%s #%d", name, j.Run.Number)
+	}
+	if first, _, _ := strings.Cut(j.Name, " "); j.Name == "" || strings.EqualFold(first, "job") {
+		return "Refused " + name
+	}
+	return "Refused job " + name
+}
+
+// Refusal says why the job-started hook refused a job, before any of its
+// steps ran: "Before any step ran: eve isn't an authorized user", or,
+// with no list, "Before any step ran: the node had no list of authorized
+// users".
+func Refusal(r node.Refusal) string {
+	return "Before any step ran: " + authorized.Unlisted(r.Unlisted)
+}
+
 func job(j node.Job) string {
 	name := j.Name
 	if name == "" {
@@ -199,11 +254,19 @@ func job(j node.Job) string {
 		name = fmt.Sprintf("%s #%d", name, j.Run.Number)
 	}
 	d := Duration(j.Ended.Sub(j.Started))
+	subject := "Job " + name
+	first, _, _ := strings.Cut(j.Name, " ")
+	switch {
+	case j.Name == "":
+		subject = "A" + name[1:] // "A job #306"
+	case strings.EqualFold(first, "job"):
+		subject = name // "job #306", not "Job job #306"
+	}
 	switch j.Outcome {
 	case node.JobInterrupted:
-		return fmt.Sprintf("Job %s was interrupted after %s", name, d)
+		return fmt.Sprintf("%s was interrupted after %s", subject, d)
 	case node.JobCancelled:
-		return fmt.Sprintf("Job %s was cancelled by Emergency stop after %s", name, d)
+		return fmt.Sprintf("%s was cancelled by Emergency stop after %s", subject, d)
 	}
 	s := fmt.Sprintf("Ran %s in %s", name, d)
 	if r := results[j.Result]; r != "" {
@@ -240,6 +303,13 @@ func notice(n node.Notice) (text, detail string) {
 		return "Notice: " + Sentence(n.Detail), ""
 	case node.NoticeSlotExposed:
 		return fmt.Sprintf("Notice: slot %d can see files outside its own", n.Slot), Sentence(n.Detail)
+	case node.NoticeDesktopJob:
+		if n.Detail == "" {
+			return "Notice: a desktop job waits for approval", ""
+		}
+		return fmt.Sprintf("Notice: desktop job %s waits for approval", n.Detail), ""
+	case node.NoticeDesktopLeftovers:
+		return fmt.Sprintf("Notice: a desktop job in slot %d left something for you to remove", n.Slot), strings.ReplaceAll(n.Detail, "\n", ", ")
 	}
 	return "Notice: " + n.Kind.String(), Sentence(n.Detail)
 }
@@ -273,6 +343,32 @@ func labels(from, to []string) string {
 		return some("Removed", removed)
 	}
 	return "Labels set to " + list(to)
+}
+
+// authorizedUsers is a change of a GitHub connection's authorized users
+// (ADR 0021) in words: "Added ana to the authorized users of the GitHub
+// connection acme", "Removed eve from …", or, when it did both or the
+// list was empty, "Authorized users of the GitHub connection acme set to
+// max and ana". Logins match ignoring case, as GitHub's do.
+func authorizedUsers(x pool.AuthorizedUsersSet) string {
+	missing := func(from, in []string) []string {
+		var out []string
+		for _, l := range from {
+			if !slices.ContainsFunc(in, func(m string) bool { return strings.EqualFold(l, m) }) {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	added, removed := missing(x.Logins, x.From), missing(x.From, x.Logins)
+	of := " the authorized users of the GitHub connection " + x.Account
+	switch {
+	case len(x.From) > 0 && len(added) > 0 && len(removed) == 0:
+		return "Added " + list(added) + " to" + of
+	case len(removed) > 0 && len(added) == 0:
+		return "Removed " + list(removed) + " from" + of
+	}
+	return "Authorized users of the GitHub connection " + x.Account + " set to " + list(x.Logins)
 }
 
 // keeping is how long history is kept, in days, in words: "for 90

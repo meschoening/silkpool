@@ -80,12 +80,12 @@ func (l Layout) surveyFile() string { return filepath.Join(l.state(), "shared-pl
 // Silkpool's own where a, the service account, can create entries. It
 // walks, as a, in a launchd job with its slots' jobs' settings, the
 // places on the data volume, the only one of the Mac's own a job can
-// write to (exposure.WalkRoots), but Silkpool's own folders and
-// /private/var/folders, whose account's folders the account-wide clean
-// empties. It saves what it found, for Check, which counts the folders of
-// the OS's software among them, and for the sweep. A survey that fails is
-// saved as failed, so the check and the sweep fail closed until one
-// succeeds.
+// write to (exposure.WalkRoots), but Silkpool's own folders, the
+// cache's among them, and /private/var/folders, whose account's folders
+// the account-wide clean empties. It saves what it found, for Check,
+// which counts the folders of the OS's software among them, and for the
+// sweep. A survey that fails is saved as failed, so the check and the
+// sweep fail closed until one succeeds.
 //
 // The agent surveys at enrollment, on start and daily (#19): it takes
 // about a minute.
@@ -104,7 +104,9 @@ func (s *Slots) surveyAs(ctx context.Context, a ServiceAccount) (exposure.Report
 		return exposure.Report{}, fmt.Errorf("can't tell where the service account can write: %w", err)
 	}
 	skip := []string{"/private/var/folders"}
-	for _, p := range []string{s.Root, s.Logs} {
+	// The cache's root folder, if the operator named one elsewhere, is
+	// Silkpool's own, as Root is (#381).
+	for _, p := range slices.DeleteFunc([]string{s.Root, s.Logs, s.madeRoot()}, func(p string) bool { return p == "" }) {
 		if r, err := filepath.EvalSymlinks(p); err == nil {
 			p = r
 		}
@@ -155,9 +157,12 @@ func (s *Slots) readSurvey(a ServiceAccount) (survey, error) {
 // outside the OS folders, each home in /Users, each volume in /Volumes,
 // and Silkpool's state, logs, runner installs and jobs' output folder
 // (exposure.View). a may enter the output folder, to write its jobs'
-// output, but not list it: a check that can list it reports it. Beside
-// what it sees, it counts the folders of the OS's software that the
-// latest survey found a can change, or can enter but not list.
+// output, but not list it: a check that can list it reports it. So it
+// may enter, but not list, the cache's folders above its own (#381),
+// wherever the cache lives, and it may read no other target's
+// (cacheProbes). Beside what it sees, it counts the folders of the OS's
+// software that the latest survey found a can change, or can enter but
+// not list.
 //
 // It returns nil if a can see and change none of them; an *Exposed naming
 // the first it found; or another error, when the survey hasn't
@@ -172,7 +177,15 @@ func (s *Slots) Check(ctx context.Context, a ServiceAccount) error {
 	if err != nil {
 		return fmt.Errorf("can't read what the service account may see: %w", err)
 	}
-	probes := v.Probes(s.state(), s.Installs(), s.Logs, s.output())
+	var served []string
+	for _, c := range s.served() {
+		served = append(served, c.key)
+	}
+	cache, err := cacheProbes(s.madeRoot(), served...)
+	if err != nil {
+		return fmt.Errorf("can't read the cache's folder: %w", err)
+	}
+	probes := v.Probes(append([]string{s.state(), s.Installs(), s.Logs, s.output()}, cache...)...)
 	rep, err := s.runHelper(ctx, a, exposure.Request{Probe: probes}, s.checkBound)
 	if err != nil {
 		return fmt.Errorf("the exposure check couldn't run: %w", err)

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"github.com/meschoening/silkpool/internal/authorized"
 )
 
 // LaunchMode is the hidden argument that runs silkpool as a runner's
@@ -66,7 +68,9 @@ const (
 // listener, `Runner.Listener run`, with the config in
 // ACTIONS_RUNNER_INPUT_JITCONFIG, so that it's never on a command line or
 // in the unit's settings. The listener's environment is the launcher's,
-// without the variables no listener may be started with.
+// without the variables no listener may be started with, and with
+// authorized.HookVar naming the job-started hook in the slot's folder,
+// the runner root's parent (ADR 0021).
 //
 // Launch returns only if it fails, before the listener starts. The
 // config file is gone by then, so the runner can't start again.
@@ -81,8 +85,11 @@ func Launch(root string) error {
 	}
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
-		return name == configVar || slices.Contains(forbidden, name)
+		return name == configVar || name == authorized.HookVar || slices.Contains(forbidden, name)
 	})
+	// The job-started hook, in the slot's folder above the runner root
+	// (ADR 0021).
+	env = append(env, authorized.HookVar+"="+filepath.Join(filepath.Dir(root), authorized.HookFile))
 	program := filepath.Join(root, listener)
 	err = syscall.Exec(program, []string{program, "run"}, append(env, configVar+"="+string(config)))
 	return fmt.Errorf("can't start the listener: %w", err)

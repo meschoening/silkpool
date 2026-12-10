@@ -27,7 +27,9 @@
 // works out the shared places, and the exposure check runs before a slot
 // gets a runner (internal/exposure). Helper runs silkpool as the launcher
 // each job runs, as the clean's kill helper and as the exposure check's
-// helper.
+// helper. The node's cache (#381) lives in Root/cache, in folders of
+// root's the account may enter but not list, which the check probes, down
+// to the account's own folder, which no reset or clean touches.
 //
 // On Windows, each slot's runners run under the slot's service, in its
 // slot host's job object (internal/winslot), as the machine's one

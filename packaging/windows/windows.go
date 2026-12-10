@@ -205,6 +205,11 @@ func (l Layout) SurveyRecord() string { return filepath.Join(l.State(), winexpos
 // in Program Files its surveys guarded (winexposure.GuardFile).
 func (l Layout) GuardRecord() string { return filepath.Join(l.State(), winexposure.GuardFile) }
 
+// CacheRecord is the file in the agent's state that records the folder
+// the agent made for the node's cache (#381), which may be on another
+// drive, outside Root. Its name is internal/slot's CacheRootRecord.
+func (l Layout) CacheRecord() string { return filepath.Join(l.State(), "cache-root") }
+
 // Quote quotes a path for a command line, as Windows reads its first
 // word: in double quotes, which no path holds.
 func Quote(path string) string { return `"` + path + `"` }

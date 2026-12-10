@@ -1,7 +1,8 @@
 // Package hubgithub carries out the Hub's GitHub work through package
 // github's client: the registration records' mints and DELETEs, the
 // runner version's checks, and the polls the Hub's loop makes (package
-// hub). The decisions behind it are in "Define the registration scope
+// hub), the reads of the jobs waiting in its targets among them. The
+// decisions behind it are in "Define the registration scope
 // model and labels",
 // "Build the Hub's registration records core"
 // and ADR 0011.
@@ -24,7 +25,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/meschoening/silkpool/internal/github"
@@ -97,6 +100,8 @@ func (g *GitHub) Carry(ctx context.Context, h hubstore.Hub, work hubstore.Effect
 		return g.list(ctx, h, w)
 	case hub.CheckTargets:
 		return g.checkTargets(ctx, h, w)
+	case hub.ReadJobs:
+		return []hubstore.Event{g.readJobs(ctx, h, w)}
 	}
 	g.log.Error("GitHub work the Hub doesn't carry out", "work", fmt.Sprintf("%T", work))
 	return nil
@@ -126,7 +131,7 @@ func (g *GitHub) mint(ctx context.Context, h hubstore.Hub, w registration.Genera
 	t, cl, err := g.target(h, w.Target)
 	if err == nil {
 		var labels []string
-		if labels, err = runnerLabels(h, w.Node); err == nil {
+		if labels, err = runnerLabels(h, w.Node, w.Desktop); err == nil {
 			ev, config := cl.Mint(ctx, t.GitHub, w.Runner, labels, mrand.Uint32())
 			switch ev := ev.(type) {
 			case registration.Generated:
@@ -254,6 +259,37 @@ func (g *GitHub) checkTargets(ctx context.Context, h hubstore.Hub, w hub.CheckTa
 	return events
 }
 
+// readJobs reads the jobs queued in each of the connection's targets
+// that isn't lost, and counts the requests it sends. A target whose read
+// fails says why, in the client's words, in which what GitHub said is
+// already scrubbed.
+func (g *GitHub) readJobs(ctx context.Context, h hubstore.Hub, w hub.ReadJobs) hubstore.Event {
+	read := hub.JobsRead{Account: w.Account}
+	i := slices.IndexFunc(h.Connections, func(c hubstore.Connection) bool { return c.Account == w.Account })
+	if i < 0 {
+		return read
+	}
+	cl, cerr := g.client(h.Connections[i])
+	ctx, requests := github.Counting(ctx)
+	for _, t := range h.Targets {
+		if t.Connection != w.Account || !h.Pool.Targets[t.Key].Lost.IsZero() {
+			continue
+		}
+		tr := hub.TargetRead{Target: t.Key}
+		err := cerr
+		if err == nil {
+			tr.Jobs, err = cl.QueuedJobs(ctx, t.GitHub)
+		}
+		if err != nil {
+			tr.Failed = secret.Scrub(err.Error())
+			g.logIf(ctx, slog.LevelInfo, "couldn't read the jobs queued in a target", "target", t.Key, "err", tr.Failed)
+		}
+		read.Targets = append(read.Targets, tr)
+	}
+	read.Requests = requests()
+	return read
+}
+
 // groupVisible reports whether t's runner group can be read, which a
 // repository target has none of.
 func (g *GitHub) groupVisible(ctx context.Context, cl *github.Client, t github.Target) bool {
@@ -318,12 +354,20 @@ func (g *GitHub) target(h hubstore.Hub, key string) (hubstore.Target, *github.Cl
 	return t, cl, err
 }
 
+// sameApp reports whether a and b are the same connection, but for
+// their lists of authorized users.
+func sameApp(a, b hubstore.Connection) bool {
+	a.Authorized, b.Authorized = nil, nil
+	return reflect.DeepEqual(a, b)
+}
+
 // client returns the client for c, made the first time it's asked for,
-// and again whenever c changes.
+// and again whenever c changes, but for its list of authorized users,
+// which GitHub's client doesn't use.
 func (g *GitHub) client(c hubstore.Connection) (*github.Client, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if cl, ok := g.clients[c.Account]; ok && cl.conn == c {
+	if cl, ok := g.clients[c.Account]; ok && sameApp(cl.conn, c) {
 		return cl.client, nil
 	}
 	path := filepath.Join(g.c.Dir, c.KeyFile)
@@ -340,8 +384,12 @@ func (g *GitHub) client(c hubstore.Connection) (*github.Client, error) {
 }
 
 // runnerLabels returns the labels of a node's runners: the pool label,
-// the node's platform and its custom labels (ADR 0003).
-func runnerLabels(h hubstore.Hub, node string) ([]string, error) {
+// the node's platform and its custom labels (ADR 0003). A desktop
+// runner's are the desktop label, in place of the pool label, and the
+// node's platform alone, so that only jobs that ask for the desktop
+// label land on it: a custom label such as self-hosted would let other
+// jobs run as the account desktop jobs run as (ADR 0022).
+func runnerLabels(h hubstore.Hub, node string, desktop bool) ([]string, error) {
 	i := slices.IndexFunc(h.Pool.Nodes, func(n pool.Node) bool { return n.ID == node })
 	if i < 0 {
 		return nil, fmt.Errorf("%w node %q", errMissing, node)
@@ -352,7 +400,15 @@ func runnerLabels(h hubstore.Hub, node string) ([]string, error) {
 		// which the operator reads.
 		return nil, fmt.Errorf("%w runner labels for node %q, whose platform is unknown", errMissing, node)
 	}
-	return github.RunnerLabels(h.Settings.PoolLabel, p.goos, p.goarch, h.Labels[node])
+	if desktop {
+		return github.RunnerLabels(github.DesktopLabel(h.Settings.PoolLabel), p.goos, p.goarch, nil)
+	}
+	// A custom label kept from before the desktop label was reserved, or
+	// that a new pool label made it, never reaches an ordinary runner.
+	custom := slices.DeleteFunc(slices.Clone(h.Labels[node]), func(l string) bool {
+		return strings.EqualFold(strings.TrimSpace(l), github.DesktopLabel(h.Settings.PoolLabel))
+	})
+	return github.RunnerLabels(h.Settings.PoolLabel, p.goos, p.goarch, custom)
 }
 
 // goPlatforms are the GOOS and GOARCH of each platform.

@@ -110,6 +110,8 @@ func (a *applying) commanded(e Event) availability.Event {
 		id = e.ID
 	case Dismiss:
 		id = e.ID
+	case Answer:
+		id = e.ID
 	case Enroll:
 		id = e.ID
 	case Removed:
@@ -142,6 +144,11 @@ func (a *applying) commanded(e Event) availability.Event {
 			a.dismiss(e)
 			return availability.Tick{}
 		}
+	case Answer:
+		if id != "" {
+			a.answer(e)
+			return availability.Tick{}
+		}
 	case Enroll:
 		if id != "" {
 			a.replying.Refused = ErrEnrolled
@@ -158,6 +165,8 @@ func (a *applying) command(e Command) availability.Event {
 	_, stop := e.Event.(availability.EmergencyStop)
 	_, resume := e.Event.(availability.Resume)
 	budget, setsBudget := e.Event.(availability.SetBudget)
+	_, empty := e.Event.(availability.EmptyCache)
+	containers, setsContainers := e.Event.(availability.SetContainers)
 	switch {
 	case a.n.Removal.Started && !stop:
 		a.replying.Refused = ErrRemoving
@@ -165,6 +174,14 @@ func (a *applying) command(e Command) availability.Event {
 		a.replying.Refused = ErrNoTarget
 	case setsBudget && a.n.Machine.check(budget) != nil:
 		a.replying.Refused = a.n.Machine.check(budget)
+	case empty && !a.n.Availability.Cache.On:
+		a.replying.Refused = ErrCacheOff
+	case setsContainers && containers.On && !a.n.Machine.Linux:
+		a.replying.Refused = ErrNoContainers
+	case setsContainers && containers.On && !a.n.Availability.Cache.On:
+		a.replying.Refused = ErrContainersNeedCache
+	case a.n.checkDesktop(e) != nil:
+		a.replying.Refused = a.n.checkDesktop(e)
 	default:
 		a.replying.origin, a.replying.event = e.Origin, e.Event
 		return e.Event
@@ -215,6 +232,8 @@ func (a *applying) notEnrolled(e Event) {
 	case Remove:
 		a.emit(Reply{ID: e.ID, At: a.now, Refused: ErrNotEnrolled})
 	case Dismiss:
+		a.emit(Reply{ID: e.ID, At: a.now, Refused: ErrNotEnrolled})
+	case Answer:
 		a.emit(Reply{ID: e.ID, At: a.now, Refused: ErrNotEnrolled})
 	}
 }

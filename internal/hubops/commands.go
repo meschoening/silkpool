@@ -9,9 +9,12 @@ import (
 	"time"
 
 	"github.com/meschoening/silkpool/internal/availability"
+	"github.com/meschoening/silkpool/internal/github"
 	"github.com/meschoening/silkpool/internal/hubstore"
 	"github.com/meschoening/silkpool/internal/node"
 	"github.com/meschoening/silkpool/internal/pool"
+	"github.com/meschoening/silkpool/internal/secret"
+	"github.com/meschoening/silkpool/internal/wording"
 )
 
 // Commands from the Hub to a node, as "Prototype the Hub dashboard"
@@ -43,7 +46,11 @@ const (
 	SlotLimitCommand         CommandKind = "slot-limit"
 	AutoResumeCommand        CommandKind = "auto-resume"
 	BudgetCommand            CommandKind = "budget"
+	CacheCommand             CommandKind = "cache"
+	EmptyCacheCommand        CommandKind = "empty-cache"
 	DismissCommand           CommandKind = "dismiss"
+	DesktopCommand           CommandKind = "desktop"
+	AnswerCommand            CommandKind = "answer"
 )
 
 // A CommandState is where a command is.
@@ -96,8 +103,10 @@ type sentCommand struct {
 
 // Command sends the node named name the availability command e, from
 // from, under a new ID, and returns it, sending. A node that isn't
-// connected isn't sent it: "not-connected", and nor is a Mac its budget:
-// "no-budget". Fleet follows it.
+// connected isn't sent it: "not-connected", nor is a Mac its budget:
+// "no-budget", nor is any node turning desktop jobs, or running them
+// without asking, on: "desktop-not-local", which only the node itself
+// may do (ADR 0022). Fleet follows it.
 func (o *Ops) Command(ctx context.Context, from node.Origin, name string, e availability.Event) (Command, error) {
 	kind, ok := kindOf(e)
 	if !ok {
@@ -110,6 +119,15 @@ func (o *Ops) Command(ctx context.Context, from node.Origin, name string, e avai
 // notice, from from, as Command does.
 func (o *Ops) Dismiss(ctx context.Context, from node.Origin, name string, notice int64) (Command, error) {
 	return o.send(ctx, name, DismissCommand, func(id string) node.Event { return node.Dismiss{ID: id, Origin: from, Notice: notice} })
+}
+
+// Answer sends the node named name the answer to the desktop job its
+// notice with ID notice asks about, approve or deny, from from, as
+// Command does (ADR 0022).
+func (o *Ops) Answer(ctx context.Context, from node.Origin, name string, notice int64, approve bool) (Command, error) {
+	return o.send(ctx, name, AnswerCommand, func(id string) node.Event {
+		return node.Answer{ID: id, Origin: from, Notice: notice, Approve: approve}
+	})
 }
 
 // send issues the message m makes, under a new ID, to the node named
@@ -169,6 +187,12 @@ func kindOf(e availability.Event) (CommandKind, bool) {
 		return AutoResumeCommand, true
 	case availability.SetBudget:
 		return BudgetCommand, true
+	case availability.SetCache, availability.TurnOffCache, availability.SetContainers:
+		return CacheCommand, true
+	case availability.EmptyCache:
+		return EmptyCacheCommand, true
+	case availability.SetDesktop, availability.SetDesktopAuto:
+		return DesktopCommand, true
 	}
 	return "", false
 }
@@ -248,10 +272,25 @@ type Detail struct {
 	Notices     []pool.Notice
 	// RunsOn is the runs-on line that chooses the node's runners: the pool
 	// label, its OS and architecture, and its custom labels, or empty
-	// until it has connected.
-	RunsOn string
+	// until it has connected. DesktopRunsOn is the one that chooses its
+	// desktop slot's, the desktop label and its OS and architecture, while
+	// its desktop jobs are on (ADR 0022), or empty.
+	RunsOn, DesktopRunsOn string
 	// Command is the last command the Hub sent it through the Ops, or nil.
 	Command *Command
+}
+
+// Machine returns the node's OS version and architecture in words, as
+// its agent last reported them: "macOS 27.2.1 · arm64". For a node whose
+// agent didn't report a version, and for one whose platform is unknown
+// or that has never connected, it returns Platform's words. The version
+// is the agent's words, so it's scrubbed, and kept to one line.
+func (d Detail) Machine() string {
+	v := strings.Join(strings.Fields(secret.Scrub(d.Mirror.Machine.OSVersion)), " ")
+	if v == "" || d.OS == "" {
+		return d.Platform()
+	}
+	return wording.Machine(v, d.Arch)
 }
 
 // A Fleet is the pool as the dashboard shows it, from one reading of
@@ -289,7 +328,7 @@ func (o *Ops) Fleet(ctx context.Context) (Fleet, error) {
 		if !n.Removed.IsZero() {
 			continue
 		}
-		d := Detail{Node: nodeOf(h, n), Mirror: n.Mirror, ConnectedAt: n.ConnectedAt, RunsOn: runsOn(h, n)}
+		d := Detail{Node: nodeOf(h, n), Mirror: n.Mirror, ConnectedAt: n.ConnectedAt, RunsOn: runsOn(h, n), DesktopRunsOn: desktopRunsOn(h, n)}
 		for _, x := range notices {
 			if x.Node == n.ID {
 				d.Notices = append(d.Notices, x)
@@ -302,6 +341,22 @@ func (o *Ops) Fleet(ctx context.Context) (Fleet, error) {
 	}
 	return f, nil
 }
+
+// desktopRunsOn returns the runs-on line of n's desktop slot, while its
+// desktop jobs are on as it last reported them, or empty: the desktop
+// label in place of the pool label, and none of its custom labels, as
+// the Hub mints its runners.
+func desktopRunsOn(h hubstore.Hub, n pool.Node) string {
+	osName, arch := osArch(n.Platform)
+	if osName == "" || !desktopOn(n) {
+		return ""
+	}
+	return fmt.Sprintf("runs-on: [%s, %s, %s]", github.DesktopLabel(h.Settings.PoolLabel), osName, arch)
+}
+
+// desktopOn reports whether n's desktop jobs are on, as it last reported
+// them.
+func desktopOn(n pool.Node) bool { return n.Mirror.Enrolled && n.Mirror.Availability.Desktop.On }
 
 // runsOn returns n's runs-on line, or empty until it has connected.
 func runsOn(h hubstore.Hub, n pool.Node) string {

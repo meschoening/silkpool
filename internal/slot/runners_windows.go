@@ -47,9 +47,9 @@ func (s *Slots) CheckAccount(context.Context) error {
 // SlotExposed. It checks the service account (CheckAccount), whose
 // failure the slot names as winaccount.Detail words it; makes the slot's
 // folder and its temporary folder, the account's (slotFolders); runs the
-// account-wide clean if it's due (cleanFirst); and then the machine's
-// exposure check (Exposure). Any failure but a hit is SlotCantStart: the
-// slot can't be vouched for.
+// account-wide clean if it's due (cleanFirst); readies the cache's folder
+// (cacheFirst); and then the machine's exposure check (Exposure). Any
+// failure but a hit is SlotCantStart: the slot can't be vouched for.
 func (s *Slots) Ready(ctx context.Context, n int) node.Event {
 	if err := s.CheckAccount(ctx); err != nil {
 		return node.PrepareFailed{Slot: n, Reason: node.SlotCantStart, Detail: winaccount.Detail(err)}
@@ -57,6 +57,9 @@ func (s *Slots) Ready(ctx context.Context, n int) node.Event {
 	err := s.slotFolders(n)
 	if err == nil {
 		err = s.cleanFirst(ctx)
+	}
+	if err == nil {
+		err = s.cacheReady(ctx, n)
 	}
 	if err == nil {
 		err = s.Exposure(ctx)
@@ -125,7 +128,8 @@ func (s *Slots) slotFolders(n int) error {
 //     SYSTEM on a node, may open (winslot.ConfigFile): other slots' jobs
 //     run as the same account, so it's never the account's.
 //  4. It starts the service with the runner's winslot.Spec as its start
-//     arguments, which no other account can read. The host reads and
+//     arguments, which no other account can read, with the node's cache
+//     in its variables while there's one (served, #381). The host reads and
 //     deletes the config file, logs on as the account, and starts the
 //     listener in the slot's job, nested in the node job, with its output
 //     in the runner's ListenerLog.
@@ -133,13 +137,20 @@ func (s *Slots) slotFolders(n int) error {
 // A slot runs one runner at a time. Start fails if the service doesn't
 // start, and then deletes the config file. The account-wide clean waits
 // for a Start, and a Start for the clean.
-func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.Value) error {
+func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.Value, containers bool, desktop string) error {
 	if err := checkRunner(runner); err != nil {
 		return err
+	}
+	if desktop != "" {
+		return errNoDesktop
 	}
 	s.use.RLock()
 	defer s.use.RUnlock()
 	sid, err := s.serviceSID()
+	if err != nil {
+		return err
+	}
+	cache, err := s.cacheStart(n, containers)
 	if err != nil {
 		return err
 	}
@@ -157,6 +168,9 @@ func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.V
 	if err := os.MkdirAll(s.RunnerLogs(runner), 0o700); err != nil {
 		return fmt.Errorf("can't make runner %s's folder in the agent's logs: %w", runner, err)
 	}
+	if err := s.writeHook(n); err != nil {
+		return err
+	}
 	if err := writeRecord(filepath.Join(s.Folder(n), runnerFile), runner); err != nil {
 		return fmt.Errorf("can't record runner %s in slot %d: %w", runner, n, err)
 	}
@@ -170,7 +184,7 @@ func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.V
 	spec := winslot.Spec{
 		Account: s.Account.Name, SID: sid,
 		Root: root, Temp: s.TempDir(n), Log: s.ListenerLog(runner),
-		NodeJob: s.NodeJob, Job: job,
+		NodeJob: s.NodeJob, Job: job, Env: append(cacheEnv(cache.folder), s.HookEnv(n)),
 	}
 	if err := s.services.Start(name, spec); err != nil {
 		os.Remove(path)

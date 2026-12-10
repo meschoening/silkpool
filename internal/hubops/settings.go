@@ -228,12 +228,15 @@ type Setup struct {
 	Of   int    `json:"of"`
 }
 
-// A Connection is a GitHub connection as status shows it.
+// A Connection is a GitHub connection as status shows it. Authorized
+// is its list of authorized users (ADR 0021), empty only for an
+// organization's before the operator first signed in.
 type Connection struct {
-	Account      string `json:"account"`
-	Kind         string `json:"kind"`
-	App          string `json:"app"`
-	Installation int64  `json:"installation"`
+	Account      string   `json:"account"`
+	Kind         string   `json:"kind"`
+	App          string   `json:"app"`
+	Installation int64    `json:"installation"`
+	Authorized   []string `json:"authorized,omitempty"`
 }
 
 // Steps are setup's steps, in order.
@@ -259,7 +262,8 @@ func (o *Ops) Status(ctx context.Context) (Status, error) {
 		out.Accepts = append(out.Accepts, o.c.Protocol-1)
 	}
 	for _, c := range h.Connections {
-		out.Connections = append(out.Connections, Connection{Account: c.Account, Kind: string(c.Kind), App: c.AppSlug, Installation: c.Installation})
+		out.Connections = append(out.Connections, Connection{Account: c.Account, Kind: string(c.Kind), App: c.AppSlug, Installation: c.Installation,
+			Authorized: slices.Clone(c.Authorized)})
 	}
 	for _, n := range h.Pool.Nodes {
 		switch {

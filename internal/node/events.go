@@ -23,6 +23,11 @@ type Command struct {
 	ID     string
 	Origin Origin
 	Event  availability.Event
+	// Local reports that it came through the node's own control channel,
+	// from its tray or its CLI, rather than from the Hub. Only the
+	// control channel sets it, and the Hub can't send it, whatever origin
+	// it names: turning desktop jobs on needs it (ADR 0022).
+	Local bool
 }
 
 // Remove starts the node's removal, which can't be undone: the node is
@@ -79,8 +84,10 @@ type EnrollAccepted struct {
 	ID     string
 	Zone   *time.Location
 	Target string
-	// Machine is what the agent knows of the machine, as Started has it.
+	// Machine is what the agent knows of the machine, as Started has it,
+	// and Console who's signed in at its console, as Console last had it.
 	Machine Machine
+	Console string
 }
 
 // EnrollFailed tells a machine that isn't enrolled that its Enroll
@@ -94,14 +101,22 @@ type EnrollFailed struct {
 
 // HubSettings relays the node's Hub-owned settings, which aren't
 // commands and carry no revision. Target names the node's target, or is
-// empty if it has none, and Scope is what it covers. RunnerApp is the
-// runner application its target runs, with its SHA-256 for the node's
-// platform: while it isn't installed, the node asks for its install with
-// InstallRunnerApp.
+// empty if it has none, and Scope is what it covers. SlotTargets give
+// some slots a target of their own. RunnerApp is the runner application
+// its targets run, the newest if they differ, with its SHA-256 for the
+// node's platform: while it isn't installed, the node asks for its
+// install with InstallRunnerApp. Authorized are the GitHub logins whose
+// jobs the node's runners run (ADR 0021), the list of its targets'
+// GitHub connection, or nil if the Hub sent none, as an older Hub
+// doesn't: the node then takes no runners. Every HubSettings has the
+// agent write the list where the job-started hook reads it, with
+// SetAuthorized.
 type HubSettings struct {
-	Target    string
-	Scope     Scope
-	RunnerApp RunnerApp
+	Target      string
+	Scope       Scope
+	SlotTargets []SlotTarget
+	RunnerApp   RunnerApp
+	Authorized  []string
 }
 
 // InstallReady reports that the verified install of a version of the
@@ -133,12 +148,18 @@ type Tick struct{}
 // application the agent finds: new runners start from the newest, and
 // any other that no live runner uses is deleted.
 // Machine is what the agent knows of the machine, which bounds a budget.
+// Cache reports that the agent found a cache folder, which it keeps or
+// deletes as the ApplyCache that Started brings has it.
 // Just before Started, the agent may apply what a dead runner's log
 // tells it, such as a JobCompleted and a ListenerExited with code 0 for
 // one that finished its job while the agent was down.
 type Started struct {
 	Alive, Installs []string
 	Machine         Machine
+	Cache           bool
+	// Console is who is signed in at the machine's console, as Console
+	// reports it later.
+	Console string
 }
 
 // Connected tells the node it has just become connected to its Hub, so
@@ -171,10 +192,13 @@ type PrepareFailed struct {
 }
 
 // Granted reports that the Hub granted a slot a runner, and its JIT
-// config, which the agent keeps.
+// config, which the agent keeps. Desktop reports that the Hub minted it
+// with the desktop label, as RequestRunner asked (ADR 0022): a Hub that
+// doesn't know desktop runners never says so.
 type Granted struct {
-	Slot   int
-	Runner string
+	Slot    int
+	Runner  string
+	Desktop bool
 }
 
 // GrantFailed reports that the Hub couldn't grant a slot a runner:
@@ -250,10 +274,13 @@ type Retired struct {
 // anything else, and the agent applies LogsCopied on every attempt,
 // before the attempt's SlotReset or ResetFailed. A job the slot's runner
 // held is recorded then, or when the reset ends if the copy never
-// reported.
+// reported. Refused is the job-started hook's record that it refused the
+// job (ADR 0021), which the reset reads from the runner's `_diag`
+// folder, or nil.
 type LogsCopied struct {
-	Slot int
-	Run  Run
+	Slot    int
+	Run     Run
+	Refused *Refusal
 }
 
 // SlotReset reports that a slot has been reset.
@@ -351,11 +378,22 @@ type AutoResumed struct{ At time.Time }
 // the Hub has moved on, gets the slot no runner. It's prepared again
 // while the node's own install is under way, and fails with
 // RunnerAppUnavailable otherwise.
-type PrepareSlot struct{ Slot int }
+type PrepareSlot struct {
+	Slot int
+	// Desktop is the account the slot's runners are to run as, in its
+	// own session, while it's the desktop slot, or empty for the service
+	// account (ADR 0022).
+	Desktop string
+}
 
 // RequestRunner asks the agent to request a runner for a slot from the
 // Hub, and to apply Granted or GrantFailed.
-type RequestRunner struct{ Slot int }
+type RequestRunner struct {
+	Slot int
+	// Desktop asks for a runner with the desktop label in place of the
+	// pool label, for the desktop slot (ADR 0022).
+	Desktop bool
+}
 
 // StartListener asks the agent to start a granted runner's listener in a
 // slot, from a root linked to the install of Version, then to report it
@@ -364,6 +402,14 @@ type StartListener struct {
 	Slot    int
 	Runner  string
 	Version string
+	// Containers is the runner's mode, as the node records it: with a
+	// container engine of its own, or without (#380). The agent refuses a
+	// start whose slot it prepared for the other.
+	Containers bool
+	// Desktop is the account the runner runs as, in its own session, for
+	// the desktop slot, or empty for the service account (ADR 0022). The
+	// agent refuses a start whose slot it prepared otherwise.
+	Desktop string
 }
 
 // RetireRunner asks the agent to have the Hub delete a runner's
@@ -417,6 +463,17 @@ type EnrollAtHub struct {
 // background, and the agent applies InstallReady or InstallFailed.
 type InstallRunnerApp struct{ Version, SHA256 string }
 
+// SetAuthorized asks the agent to write the node's list of authorized
+// GitHub users where every slot's job-started hook reads it, as each job
+// starts (ADR 0021). Nil writes an empty list, which refuses every job.
+// Owner is the GitHub account the list is for, the owner of the node's
+// targets: the hook refuses a job of another account's repository, as one
+// of a runner registered before the node's targets changed.
+type SetAuthorized struct {
+	Owner  string
+	Logins []string
+}
+
 // DeleteInstall asks the agent to delete the install of a version of the
 // runner application, which no runner uses any more.
 type DeleteInstall struct{ Version string }
@@ -463,6 +520,7 @@ func (RemoveAtHub) effect()      {}
 func (EnrollAtHub) effect()      {}
 func (InstallRunnerApp) effect() {}
 func (DeleteInstall) effect()    {}
+func (SetAuthorized) effect()    {}
 func (DeleteSlot) effect()       {}
 func (NotCleanedUp) effect()     {}
 func (Wipe) effect()             {}

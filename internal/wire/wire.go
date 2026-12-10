@@ -69,12 +69,16 @@ type Challenge struct {
 
 // Hello is the agent's answer to the Challenge: its protocol version,
 // its node ID and platform, and its signature of the challenge, made by
-// Sign.
+// Sign. Authorized reports that the agent runs only authorized users'
+// jobs (ADR 0021): it's new since protocol 1 began, and the Hub grants
+// no runner to an agent that doesn't say so, which an older agent
+// doesn't.
 type Hello struct {
-	Protocol  int
-	Node      string
-	Platform  runnerapp.Platform
-	Signature []byte
+	Protocol   int
+	Node       string
+	Platform   runnerapp.Platform
+	Signature  []byte
+	Authorized bool
 }
 
 // Accepted tells the agent the Hub accepted its connection. Messages of
@@ -105,6 +109,9 @@ type Granted struct {
 	Slot      int
 	Runner    string
 	JITConfig secret.Value
+	// Desktop reports that the runner carries the desktop label (ADR
+	// 0022).
+	Desktop bool
 }
 
 // ErrUnknownNode refuses a connection that names a node the Hub doesn't
@@ -128,6 +135,7 @@ const (
 	typeRemoved      = "removed"
 	typeCommand      = "command"
 	typeDismiss      = "dismiss"
+	typeAnswer       = "answer"
 	typeRemove       = "remove"
 	typeSettings     = "settings"
 	typeGranted      = "granted"
@@ -162,10 +170,11 @@ type challengeBody struct {
 }
 
 type helloBody struct {
-	Protocol  int    `json:"protocol"`
-	Node      string `json:"node"`
-	Platform  string `json:"platform"`
-	Signature []byte `json:"signature"`
+	Protocol   int    `json:"protocol"`
+	Node       string `json:"node"`
+	Platform   string `json:"platform"`
+	Signature  []byte `json:"signature"`
+	Authorized bool   `json:"authorized,omitempty"`
 }
 
 type commandBody struct {
@@ -180,6 +189,16 @@ type dismissBody struct {
 	Notice int64        `json:"notice"`
 }
 
+// desktopAnswerBody is the Hub's answer to a desktop job's question (ADR 0022).
+// It's new since protocol 1 began: an agent that doesn't know it refuses
+// it as a type it doesn't take, and the dashboard says so.
+type desktopAnswerBody struct {
+	ID      string       `json:"id"`
+	Origin  store.Origin `json:"origin,omitzero"`
+	Notice  int64        `json:"notice"`
+	Approve bool         `json:"approve,omitempty"`
+}
+
 // removeBody is the Hub's Remove, and the agent's RemoveAtHub. Neither
 // carries Local or Force: those belong to the node's own remove alone.
 type removeBody struct {
@@ -188,15 +207,26 @@ type removeBody struct {
 }
 
 type settingsBody struct {
-	Target    string          `json:"target,omitempty"`
-	Scope     store.Scope     `json:"scope,omitzero"`
-	RunnerApp store.RunnerApp `json:"runner_app,omitzero"`
+	Target string      `json:"target,omitempty"`
+	Scope  store.Scope `json:"scope,omitzero"`
+	// SlotTargets is new since protocol 1 began, and optional: an agent
+	// that doesn't read it still gets each slot's runners in the slot's
+	// target, which the Hub picks as it mints them.
+	SlotTargets []store.SlotTarget `json:"slot_targets,omitempty"`
+	RunnerApp   store.RunnerApp    `json:"runner_app,omitzero"`
+	// Authorized is new since protocol 1 began, and optional: an agent
+	// that doesn't read it gets no runners (ADR 0021), and one that does
+	// takes none while it's missing.
+	Authorized []string `json:"authorized,omitempty"`
 }
 
 type grantedBody struct {
 	Slot      int    `json:"slot"`
 	Runner    string `json:"runner"`
 	JITConfig string `json:"jit_config"`
+	// Desktop is new since protocol 1 began: a Hub that doesn't send it
+	// minted an ordinary runner, which the desktop slot never starts.
+	Desktop bool `json:"desktop,omitempty"`
 }
 
 type grantFailedBody struct {
@@ -229,6 +259,11 @@ type deliverBody struct {
 
 type requestRunnerBody struct {
 	Slot int `json:"slot"`
+	// Desktop asks for the desktop label in place of the pool label (ADR
+	// 0022). It's new since protocol 1 began: a Hub that doesn't read it
+	// mints an ordinary runner, which the desktop slot never starts as
+	// anyone but its account, so the slot's jobs wait on GitHub.
+	Desktop bool `json:"desktop,omitempty"`
 }
 
 type retireRunnerBody struct {
@@ -238,7 +273,8 @@ type retireRunnerBody struct {
 
 // EncodeToAgent encodes a message from the Hub to an agent. m is a
 // Challenge, Accepted, Refused, Removed, Ping or Granted, or one of the
-// node events the Hub may send: node.Command, node.Dismiss, node.Remove,
+// node events the Hub may send: node.Command, node.Dismiss, node.Answer,
+// node.Remove,
 // node.HubSettings, node.GrantFailed, node.Retired,
 // node.StopLostRunners or node.Acknowledged, or an AskDiagnostics.
 // Anything else is refused.
@@ -258,8 +294,11 @@ func EncodeToAgent(m any) ([]byte, error) {
 	case Ping:
 		return encode(typePing, nil)
 	case Granted:
-		return encode(typeGranted, grantedBody{Slot: m.Slot, Runner: m.Runner, JITConfig: m.JITConfig.Reveal()})
+		return encode(typeGranted, grantedBody{Slot: m.Slot, Runner: m.Runner, JITConfig: m.JITConfig.Reveal(), Desktop: m.Desktop})
 	case node.Command:
+		if m.Local {
+			return nil, errors.New("wire: the Hub never sends a command of the node's own")
+		}
 		origin, err := store.FromOrigin(m.Origin)
 		if err != nil {
 			return nil, err
@@ -275,6 +314,12 @@ func EncodeToAgent(m any) ([]byte, error) {
 			return nil, err
 		}
 		return encode(typeDismiss, dismissBody{ID: m.ID, Origin: origin, Notice: m.Notice})
+	case node.Answer:
+		origin, err := store.FromOrigin(m.Origin)
+		if err != nil {
+			return nil, err
+		}
+		return encode(typeAnswer, desktopAnswerBody{ID: m.ID, Origin: origin, Notice: m.Notice, Approve: m.Approve})
 	case node.Remove:
 		if m.Local || m.Force {
 			return nil, errors.New("wire: the Hub never sends the node's own remove")
@@ -285,7 +330,7 @@ func EncodeToAgent(m any) ([]byte, error) {
 		}
 		return encode(typeRemove, removeBody{ID: m.ID, Origin: origin})
 	case node.HubSettings:
-		return encode(typeSettings, settingsBody{Target: m.Target, Scope: store.Scope(m.Scope), RunnerApp: store.RunnerApp(m.RunnerApp)})
+		return encode(typeSettings, settingsBody{Target: m.Target, Scope: store.Scope(m.Scope), SlotTargets: store.FromSlotTargets(m.SlotTargets), RunnerApp: store.RunnerApp(m.RunnerApp), Authorized: m.Authorized})
 	case node.GrantFailed:
 		reason, err := store.FromReason(m.Reason)
 		if err != nil {
@@ -335,7 +380,7 @@ func DecodeToAgent(b []byte) (any, error) {
 	case typeGranted:
 		var body grantedBody
 		err := decode(env, &body)
-		return Granted{Slot: body.Slot, Runner: body.Runner, JITConfig: secret.New(body.JITConfig)}, err
+		return Granted{Slot: body.Slot, Runner: body.Runner, JITConfig: secret.New(body.JITConfig), Desktop: body.Desktop}, err
 	case typeCommand:
 		var body commandBody
 		if err := decode(env, &body); err != nil {
@@ -357,6 +402,13 @@ func DecodeToAgent(b []byte) (any, error) {
 		}
 		origin, err := body.Origin.ToOrigin()
 		return node.Dismiss{ID: body.ID, Origin: origin, Notice: body.Notice}, err
+	case typeAnswer:
+		var body desktopAnswerBody
+		if err := decode(env, &body); err != nil {
+			return nil, err
+		}
+		origin, err := body.Origin.ToOrigin()
+		return node.Answer{ID: body.ID, Origin: origin, Notice: body.Notice, Approve: body.Approve}, err
 	case typeRemove:
 		var body removeBody
 		if err := decode(env, &body); err != nil {
@@ -367,7 +419,7 @@ func DecodeToAgent(b []byte) (any, error) {
 	case typeSettings:
 		var body settingsBody
 		err := decode(env, &body)
-		return node.HubSettings{Target: body.Target, Scope: node.Scope(body.Scope), RunnerApp: node.RunnerApp(body.RunnerApp)}, err
+		return node.HubSettings{Target: body.Target, Scope: node.Scope(body.Scope), SlotTargets: store.ToSlotTargets(body.SlotTargets), RunnerApp: node.RunnerApp(body.RunnerApp), Authorized: body.Authorized}, err
 	case typeGrantFailed:
 		var body grantFailedBody
 		if err := decode(env, &body); err != nil {
@@ -403,7 +455,7 @@ func DecodeToAgent(b []byte) (any, error) {
 func EncodeToHub(m any) ([]byte, error) {
 	switch m := m.(type) {
 	case Hello:
-		return encode(typeHello, helloBody{Protocol: m.Protocol, Node: m.Node, Platform: string(m.Platform), Signature: m.Signature})
+		return encode(typeHello, helloBody{Protocol: m.Protocol, Node: m.Node, Platform: string(m.Platform), Signature: m.Signature, Authorized: m.Authorized})
 	case Ping:
 		return encode(typePing, nil)
 	case node.Node:
@@ -429,7 +481,7 @@ func EncodeToHub(m any) ([]byte, error) {
 		}
 		return encode(typeDeliver, body)
 	case node.RequestRunner:
-		return encode(typeRequestRunner, requestRunnerBody{Slot: m.Slot})
+		return encode(typeRequestRunner, requestRunnerBody{Slot: m.Slot, Desktop: m.Desktop})
 	case node.RetireRunner:
 		return encode(typeRetireRunner, retireRunnerBody{Slot: m.Slot, Runner: m.Runner})
 	case node.RemoveAtHub:
@@ -458,7 +510,7 @@ func DecodeToHub(b []byte) (any, error) {
 	case typeHello:
 		var body helloBody
 		err := decode(env, &body)
-		return Hello{Protocol: body.Protocol, Node: body.Node, Platform: runnerapp.Platform(body.Platform), Signature: body.Signature}, err
+		return Hello{Protocol: body.Protocol, Node: body.Node, Platform: runnerapp.Platform(body.Platform), Signature: body.Signature, Authorized: body.Authorized}, err
 	case typePing:
 		return Ping{}, nil
 	case typeReport:
@@ -490,7 +542,7 @@ func DecodeToHub(b []byte) (any, error) {
 	case typeRequestRunner:
 		var body requestRunnerBody
 		err := decode(env, &body)
-		return node.RequestRunner{Slot: body.Slot}, err
+		return node.RequestRunner{Slot: body.Slot, Desktop: body.Desktop}, err
 	case typeRetireRunner:
 		var body retireRunnerBody
 		err := decode(env, &body)

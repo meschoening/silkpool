@@ -87,6 +87,13 @@ type Machine interface {
 	// RemoveAll deletes the folder path and what's in it, never following
 	// a link, and nothing if it's gone.
 	RemoveAll(path string) error
+	// FolderID names the folder at path as only that folder is named, as
+	// the agent recorded the cache's folder it made (#381).
+	FolderID(path string) (string, error)
+	// RemoveFolderIf deletes path, an empty folder, if it's the one id
+	// names, checking and deleting it through one handle, and nothing if
+	// it's gone.
+	RemoveFolderIf(path, id string) error
 	// MoveAside moves a file Windows holds out of its folder, into the
 	// machine's temporary folder under a name starting with prefix, and
 	// marks it to be deleted when Windows next starts. It returns the new

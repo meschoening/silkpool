@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/meschoening/silkpool/internal/availability"
@@ -205,6 +206,10 @@ var sending = map[string]string{
 	"slot-limit":         "Changing the slot limit",
 	"auto-resume":        "Saving auto-resume",
 	"dismiss":            "Dismissing the notice",
+	"cache":              "Changing the cache",
+	"empty-cache":        "Emptying the cache",
+	"desktop":            "Changing desktop jobs",
+	"answer":             "Answering the desktop job",
 }
 
 // Sending says a command of kind is sent, until the node replies:
@@ -391,4 +396,34 @@ func (v View) DraftPreview(d availability.AutoResume) string {
 		return fmt.Sprintf("Resumes %s.", v.Clock.When(d.Next(v.Clock.Now)))
 	}
 	return fmt.Sprintf("It doesn't end a pause indefinitely. Pausing with it on would resume %s.", v.Clock.When(d.Next(v.Clock.Now)))
+}
+
+// A SlotsTarget is a target some of a node's slots run jobs for instead
+// of the node's own.
+type SlotsTarget struct {
+	Slots  node.SlotSet
+	Target string
+}
+
+// Targets writes a node's targets: its own, then each target some slots
+// have instead, with the slots, such as
+// "acme/web · slots 2-3: acme/api". A
+// node with no target of its own reads "No target".
+func Targets(own string, slots []SlotsTarget) string {
+	if own == "" {
+		return "No target"
+	}
+	parts := []string{Quote(own)}
+	for _, t := range slots {
+		parts = append(parts, Slots(t.Slots)+": "+Quote(t.Target))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// Slots writes a set of slots, as "slot 2" or "slots 2-3, 5".
+func Slots(s node.SlotSet) string {
+	if len(s.Numbers()) == 1 {
+		return "slot " + s.String()
+	}
+	return "slots " + s.String()
 }

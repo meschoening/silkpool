@@ -86,6 +86,16 @@ func (d *Dashboard) hubClock() wording.Clock {
 	return wording.Clock{Now: now, Zone: now.Location(), Own: now.Location().String()}
 }
 
+// historyClock is the clock history prints in: the Hub's own zone,
+// which every time names, "5:17 AM UTC", since the browser reading it
+// is seldom at the Hub, and its nodes and their trays may be in another
+// zone.
+func (d *Dashboard) historyClock() wording.Clock {
+	c := d.hubClock()
+	c.Own = ""
+	return c
+}
+
 // joined is a node as it joins, which the dashboard shows of a node
 // that hasn't reported yet: Paused indefinitely, with one free slot, and
 // auto-resume in Central, Silkpool's default, since its zone isn't known.
@@ -220,7 +230,10 @@ func (d *Dashboard) row(det hubops.Detail) nodeRow {
 	row := nodeRow{
 		Node: n, ID: det.ID, Path: nodePath(det.Name), Platform: det.Platform(),
 		Notices: len(n.Notices()) + len(det.Notices), Removing: det.Removing, Age: age(n, det),
-		Limit: m.Availability.SlotLimit, Doing: n.Doing(), Target: det.Target,
+		Limit: m.Availability.SlotLimit, Doing: n.Doing(),
+	}
+	if det.Target != "" {
+		row.Target = det.Targets()
 	}
 	for _, s := range m.Slots {
 		run := s.Runner
@@ -244,10 +257,60 @@ func (d *Dashboard) row(det hubops.Detail) nodeRow {
 	return row
 }
 
+// A slotTargetRow is a target some of a node's slots have instead of
+// the node's own, as its page lists it.
+type slotTargetRow struct {
+	// Slots are the slots in words, "Slots 2-3", and Written as a form
+	// sends them back.
+	Slots, Written string
+	Target         string
+	// Above says which of them are above the slot limit, which run no
+	// jobs, or is empty.
+	Above string
+}
+
+// slotTargetRows returns the rows of ts for a node whose slot limit is
+// limit, or zero while it's never reported one.
+func slotTargetRows(ts []hubops.SlotTarget, limit int) []slotTargetRow {
+	var rows []slotTargetRow
+	for _, t := range ts {
+		set := node.SlotsOf(t.Slots...)
+		row := slotTargetRow{Slots: upper(wording.Slots(set)), Written: set.String(), Target: t.Target}
+		if above := set &^ node.SlotsOf(slotsUpTo(limit)...); limit > 0 && above != 0 {
+			verb := "are above the slot limit, so they take no jobs"
+			if len(above.Numbers()) == 1 {
+				verb = "is above the slot limit, so it takes no jobs"
+			}
+			row.Above = wording.Sentence(wording.Slots(above) + " " + verb)
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// upper returns s with its first letter upper case.
+func upper(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// slotsUpTo returns the slot numbers from 1 to limit.
+func slotsUpTo(limit int) []int {
+	out := make([]int, 0, limit)
+	for n := 1; n <= limit; n++ {
+		out = append(out, n)
+	}
+	return out
+}
+
 // A nodePage is a node's own page.
 type nodePage struct {
 	page
-	Node     ui.Node
+	Node ui.Node
+	// Platform is its OS, with the version its agent reports, and
+	// architecture, or unknown, once it has connected.
 	Platform string
 	Age      string
 	Removing bool
@@ -257,9 +320,13 @@ type nodePage struct {
 	// stepper's buttons set, or zero where it can't go.
 	Limit, Fewer, More int
 	Revision           int64
-	// Budget is the Budget row, under the slots.
+	// Budget is the Budget row, under the slots, and Cache the Cache row
+	// under it.
 	Budget budgetRow
-	Verbs  []wording.Verb
+	Cache  cacheRow
+	// Desktop is a Mac's Desktop jobs row, under the cache.
+	Desktop desktopRow
+	Verbs   []wording.Verb
 	// Status is where its last command is, and Pending reports one sent
 	// and not yet settled, which locks the controls. Sending reports one
 	// waiting for its reply, whose line turns.
@@ -267,7 +334,8 @@ type nodePage struct {
 	Pending, Sending bool
 	// Jobs reports jobs running, which Stop now cancels.
 	Jobs bool
-	// Confirm is the confirmation open: "stop" or "remove".
+	// Confirm is the confirmation open: "stop", "remove", "empty-cache",
+	// "cache-off" or "containers-on".
 	Confirm                    string
 	StopConfirm, RemoveConfirm string
 	// Editor is auto-resume's editor, while it's open.
@@ -275,15 +343,19 @@ type nodePage struct {
 	// Renaming reports Rename open, with Draft in it.
 	Renaming bool
 	Draft    string
-	// Target is its target, and Targets those it can have.
-	Target    string
-	Targets   []string
-	PoolLabel string
-	OS, Arch  string
-	Labels    []string
+	// Target is its target, and Targets those it can have. SlotTargets
+	// are the targets some of its slots have instead.
+	Target      string
+	Targets     []string
+	SlotTargets []slotTargetRow
+	PoolLabel   string
+	OS, Arch    string
+	Labels      []string
 	// SelfHosted warns of the self-hosted label, if it has it.
 	SelfHosted string
-	RunsOn     string
+	// RunsOn is its runs-on line, and DesktopRunsOn its desktop slot's,
+	// while its desktop jobs are on.
+	RunsOn, DesktopRunsOn string
 	// NoRunsOn says why it has no runs-on line, if it's connected
 	// without one.
 	NoRunsOn string
@@ -347,6 +419,71 @@ func budgetOf(det hubops.Detail, n ui.Node) budgetRow {
 		CPUs:   steps(int64(b.CPUs), int64(m.Machine.CPUs), ""),
 		Line:   n.Budget(),
 	}
+}
+
+// A cacheRow is the node page's Cache row: off, with a button that
+// turns it on with the default cap, or on, with a stepper for its cap in
+// GB and the values its buttons post, "" where it can't go; then the
+// cache in words, where it's kept, and the confirmations of emptying it
+// and turning it off. The page never changes the folder: only the
+// node's CLI does. On a Linux node, Containers is its Containers line
+// (#380), which turns them on behind ContainersConfirm, or off, while the
+// cache is on.
+type cacheRow struct {
+	On                       bool
+	Default                  string
+	Cap, Fewer, More         string
+	Line, Kept               string
+	EmptyConfirm, OffConfirm string
+	Linux, ContainersOn      bool
+	Containers               string
+	ContainersConfirm        string
+}
+
+// A desktopRow is a Mac node's Desktop jobs row (ADR 0022): the
+// setting in words, and buttons that turn desktop jobs, or running them
+// without asking, off. The dashboard never turns either on, which only
+// the Mac itself does, as OnHere says while they're off.
+type desktopRow struct {
+	Mac, On, Auto bool
+	Line, OnHere  string
+}
+
+// desktopOf returns the node's Desktop jobs row, from det, its detail,
+// and n, its report.
+func desktopOf(det hubops.Detail, n ui.Node) desktopRow {
+	d := n.Node.Availability.Desktop
+	if !n.Node.Machine.MacOS && det.OS != "macos" {
+		return desktopRow{}
+	}
+	row := desktopRow{Mac: true, On: d.On, Auto: d.On && d.Auto, Line: n.Desktop()}
+	if !d.On {
+		row.OnHere = wording.DesktopOnHere
+	}
+	return row
+}
+
+// capStep is how far the cap's stepper moves, in GB, down to 1 GB.
+const capStep = 10
+
+// cacheOf returns the node's Cache row, from det, its detail, and n, its
+// report.
+func cacheOf(det hubops.Detail, n ui.Node) cacheRow {
+	c := n.Node.Availability.Cache
+	row := cacheRow{On: c.On, Default: strconv.FormatInt(availability.DefaultCacheCap/availability.GB, 10), Line: n.Cache(), Kept: n.CacheKept(),
+		EmptyConfirm: n.EmptyCacheConfirm(), OffConfirm: n.CacheOffConfirm()}
+	if n.Node.Machine.Linux || det.OS == "linux" {
+		row.Linux, row.ContainersOn, row.Containers, row.ContainersConfirm = true, c.Containers, n.Containers(), n.ContainersOnConfirm()
+	}
+	if !c.On {
+		return row
+	}
+	gb := c.Cap / availability.GB
+	row.Cap, row.More = strconv.FormatInt(gb, 10)+" GB", strconv.FormatInt(gb+capStep, 10)
+	if gb > 1 {
+		row.Fewer = strconv.FormatInt(max(gb-capStep, 1), 10)
+	}
+	return row
 }
 
 // The node page's live parts.
@@ -416,13 +553,13 @@ func (d *Dashboard) nodePage(f hubops.Fleet, det hubops.Detail, hist hubops.Acti
 	limit := m.Availability.SlotLimit
 	p := nodePage{
 		page: page{Title: det.Name, Tab: "nodes", Live: nodeParts},
-		Node: n, Platform: det.Platform(), Age: age(n, det), Removing: det.Removing,
-		HubNotices: hubNotices(n, det), Limit: limit, Revision: m.Availability.Revision, Budget: budgetOf(det, n), Verbs: n.Verbs(),
+		Node: n, Platform: det.Machine(), Age: age(n, det), Removing: det.Removing,
+		HubNotices: hubNotices(n, det), Limit: limit, Revision: m.Availability.Revision, Budget: budgetOf(det, n), Cache: cacheOf(det, n), Desktop: desktopOf(det, n), Verbs: n.Verbs(),
 		Status: status, Pending: pending, Sending: det.Command != nil && det.Command.State == hubops.CommandSending,
 		Jobs:        len(n.RunningJobs()) > 0,
 		StopConfirm: n.StopConfirm(), RemoveConfirm: wording.HubRemoveConfirm(det.Name, det.Connected, n.RunningJobs()),
-		Target: det.Target, Targets: f.Targets, PoolLabel: f.PoolLabel, OS: det.OS, Arch: det.Arch,
-		Labels: det.Labels, RunsOn: det.RunsOn, Diagnostics: diagnosticsPath(det.Name), AboutDiagnostics: wording.DiagnosticsAbout,
+		Target: det.Target, Targets: f.Targets, SlotTargets: slotTargetRows(det.SlotTargets, limit), PoolLabel: f.PoolLabel, OS: det.OS, Arch: det.Arch,
+		Labels: det.Labels, RunsOn: det.RunsOn, DesktopRunsOn: det.DesktopRunsOn, Diagnostics: diagnosticsPath(det.Name), AboutDiagnostics: wording.DiagnosticsAbout,
 		History: d.nodeHistory(det, hist),
 	}
 	if !det.Connected {
@@ -444,6 +581,10 @@ func (d *Dashboard) nodePage(f hubops.Fleet, det hubops.Detail, hist hubops.Acti
 	case c == "stop" && p.Jobs && det.Connected:
 		p.Confirm = c
 	case c == "remove" && !det.Removing:
+		p.Confirm = c
+	case (c == "empty-cache" || c == "cache-off") && p.Cache.On && !n.Locked:
+		p.Confirm = c
+	case c == "containers-on" && p.Cache.On && p.Cache.Linux && !p.Cache.ContainersOn && !n.Locked:
 		p.Confirm = c
 	}
 	if q.Get("edit") == "auto-resume" && !n.Locked {
@@ -583,6 +724,75 @@ func (d *Dashboard) budget(w http.ResponseWriter, r *http.Request) {
 	d.answered(w, r, a, nodePath(name), name, err, answer{in: "commands"})
 }
 
+// cache turns the cache on with the cap a button gives, in GB, which
+// needs the revision the page showed, or turns it off or empties it, or
+// turns containers on, which needs the revision too, or off, as "do"
+// says. A cap keeps the folder the Hub last heard the cache is in,
+// since the page never changes it: a folder changed since is refused as
+// stale.
+func (d *Dashboard) cache(w http.ResponseWriter, r *http.Request) {
+	a, ok := d.fleetAccess(w, r)
+	if !ok {
+		return
+	}
+	name := r.PathValue("name")
+	var e availability.Event
+	var err error
+	switch r.PostFormValue("do") {
+	case "off":
+		e = availability.TurnOffCache{}
+	case "empty":
+		e = availability.EmptyCache{}
+	case "containers-on":
+		e = availability.SetContainers{Base: revision(r), On: true}
+	case "containers-off":
+		e = availability.SetContainers{}
+	case "":
+		gb, perr := strconv.ParseInt(r.PostFormValue("cap"), 10, 64)
+		if perr != nil || gb < 1 || gb > 1<<20 {
+			err = refusal("invalid-cache", "a cache's cap is a whole number of GB, at least 1")
+		}
+		set := availability.SetCache{Base: revision(r), Cap: gb * availability.GB}
+		if f, ferr := d.ops.Fleet(r.Context()); ferr == nil {
+			if det, ok := f.Find(name); ok && det.Mirror.Availability.Cache.On {
+				set.Folder = det.Mirror.Availability.Cache.Folder
+			}
+		}
+		e = set
+	default:
+		err = refusal("invalid-cache", "turn the cache or its containers on or off, or empty it")
+	}
+	if err == nil {
+		_, err = d.ops.Command(r.Context(), a.origin(), name, e)
+	}
+	d.answered(w, r, a, nodePath(name), name, err, answer{in: "commands"})
+}
+
+// desktop turns the node's desktop jobs off, or running them without
+// asking off, as "do" says. Turning either on is the Mac's own to do
+// (ADR 0022), so the page has no form for it, and the Hub refuses one.
+func (d *Dashboard) desktop(w http.ResponseWriter, r *http.Request) {
+	a, ok := d.fleetAccess(w, r)
+	if !ok {
+		return
+	}
+	name := r.PathValue("name")
+	var e availability.Event
+	var err error
+	switch r.PostFormValue("do") {
+	case "off":
+		e = availability.SetDesktop{}
+	case "auto-off":
+		e = availability.SetDesktopAuto{}
+	default:
+		err = refusal("invalid-desktop", "desktop jobs are turned off here, and on only at the Mac itself")
+	}
+	if err == nil {
+		_, err = d.ops.Command(r.Context(), a.origin(), name, e)
+	}
+	d.answered(w, r, a, nodePath(name), name, err, answer{in: "commands"})
+}
+
 // half reads one half of the budget from a stepper: a whole number from
 // 1, or none, which is 0.
 func half(v string) (int64, error) {
@@ -669,6 +879,27 @@ func (d *Dashboard) dismiss(w http.ResponseWriter, r *http.Request) {
 	d.answered(w, r, a, nodePath(name), name, err, answer{in: "commands"})
 }
 
+// answer approves or denies the desktop job one of the node's notices
+// asks about (ADR 0022).
+func (d *Dashboard) answer(w http.ResponseWriter, r *http.Request) {
+	a, ok := d.fleetAccess(w, r)
+	if !ok {
+		return
+	}
+	name := r.PathValue("name")
+	id, err := strconv.ParseInt(r.PostFormValue("notice"), 10, 64)
+	approve := r.PostFormValue("approve")
+	switch {
+	case err != nil:
+		err = refusal("invalid-notice", "that isn't one of the node's notices")
+	case approve != "1" && approve != "0":
+		err = refusal("invalid-answer", "approve or deny the desktop job")
+	default:
+		_, err = d.ops.Answer(r.Context(), a.origin(), name, id, approve == "1")
+	}
+	d.answered(w, r, a, nodePath(name), name, err, answer{in: "commands"})
+}
+
 // rename renames the node, on to its page under the new name.
 func (d *Dashboard) rename(w http.ResponseWriter, r *http.Request) {
 	a, ok := d.fleetAccess(w, r)
@@ -680,14 +911,20 @@ func (d *Dashboard) rename(w http.ResponseWriter, r *http.Request) {
 	d.answered(w, r, a, nodePath(c.Node.Name), name, err, answer{in: "settings", name: &to})
 }
 
-// retarget gives the node the target picked.
+// retarget gives the node the target picked: for every slot, or for the
+// slots written.
 func (d *Dashboard) retarget(w http.ResponseWriter, r *http.Request) {
 	a, ok := d.fleetAccess(w, r)
 	if !ok {
 		return
 	}
 	name := r.PathValue("name")
-	_, err := d.ops.SetTarget(r.Context(), a.origin(), name, r.PostFormValue("target"))
+	target, slots := r.PostFormValue("target"), (*string)(nil)
+	if _, named := r.PostForm["slots"]; named {
+		v := r.PostForm.Get("slots")
+		slots = &v
+	}
+	_, err := d.ops.SetTarget(r.Context(), a.origin(), name, target, slots)
 	d.answered(w, r, a, nodePath(name), name, err, answer{in: "settings"})
 }
 

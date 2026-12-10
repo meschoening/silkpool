@@ -143,6 +143,14 @@ func (l *Link) Dismiss(ctx context.Context, notices []int64) (control.Reply, err
 	return l.send(ctx, func(c *control.Client) (control.Reply, error) { return c.Dismiss(ctx, id, notices) })
 }
 
+// Answer approves or denies the desktop job the notice with ID notice
+// asks about, from the tray, under a command ID of its own, as Command
+// sends a command (ADR 0022).
+func (l *Link) Answer(ctx context.Context, notice int64, approve bool) (control.Reply, error) {
+	id := l.env.NewID()
+	return l.send(ctx, func(c *control.Client) (control.Reply, error) { return c.Answer(ctx, id, notice, approve) })
+}
+
 // send connects, checks the agent's version, and sends a request through
 // do with the CLI's one resend.
 func (l *Link) send(ctx context.Context, do func(*control.Client) (control.Reply, error)) (control.Reply, error) {

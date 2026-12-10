@@ -35,13 +35,21 @@ silkpool enroll <code>
 
 A code works once, for 24 hours. The machine enrolls under its host name, unless you give `--name`. A new node is **Paused indefinitely**, with auto-resume off and one slot.
 
-A node runs jobs for one **target**: the repository, or the organization's runner group, where its runners register. The machine enrolls with the Hub's default target. The first target the Hub gets, in the last step of its setup, becomes the default, and `sudo silkpool-hub target default <target>`, on the Hub's machine, changes it. A node that enrolls while the Hub has no target has none, and `silkpool resume` refuses it, with "The node has no target: choose a target first." To give it one, finish the Hub's setup, or add a target on the dashboard's **Targets** page, and choose the node's target on its page there, under **Runs jobs for**, or on the Hub's machine:
+A node runs jobs for a **target**: the repository, or the organization's runner group, where its runners register. The machine enrolls with the Hub's default target. The first target the Hub gets, in the last step of its setup, becomes the default, and `sudo silkpool-hub target default <target>`, on the Hub's machine, changes it. A node that enrolls while the Hub has no target has none, and `silkpool resume` refuses it, with "The node has no target: choose a target first." To give it one, finish the Hub's setup, or add a target on the dashboard's **Targets** page, and choose the node's target on its page there, under **Runs jobs for**, or on the Hub's machine:
 
 ```sh
 sudo silkpool-hub node set-target <node> <target>
 ```
 
 `sudo silkpool-hub target list`, on the Hub's machine, lists the Hub's targets.
+
+A node can run jobs for more than one target, one for each slot. An organization's runner group can cover many of its repositories, but a personal account has no runner groups, so this is how one node serves two of your repositories. Give a slot, or a range of them, a target of its own on the node's dashboard page, under **Slots**, or on the Hub's machine:
+
+```sh
+sudo silkpool-hub node set-target <node> <target> --slots 2-3
+```
+
+Slots you don't name keep the target they have, and `set-target` without `--slots` gives every slot the one target again. A slot runs jobs for its one target, so the node needs a slot limit of at least 2 to take jobs for two targets, and a slot above the slot limit takes none. Every target of a node must belong to one GitHub account, since the slots on a machine aren't kept apart from each other: the Hub refuses another account's target. `sudo silkpool-hub node list`, on the Hub's machine, shows each node's targets, and its slots' own.
 
 Check its auto-resume and its slot limit, in the tray app or with the CLI, then put it on duty:
 
@@ -78,7 +86,7 @@ Its Slots and Exposure lines give each slot's failure in full, its Runner app li
 |---|---|
 | `C:\Program Files\Silkpool` | `silkpool.exe`, the node's CLI and its agent, and `silkpool-tray.exe`, the tray app |
 | the `Silkpool` service | the agent, which runs as LocalSystem, starts at boot and is restarted if it fails. It idles until the machine is enrolled. |
-| `C:\ProgramData\Silkpool` | the agent's state, in `state`; its logs, in `logs`; the runner application's installs; and each slot's folder, its runner and its temporary folder. Only SYSTEM and administrators can change it. |
+| `C:\ProgramData\Silkpool` | the agent's state, in `state`; its logs, in `logs`; the runner application's installs; each slot's folder, its runner and its temporary folder; and the cache, while it's on. Only SYSTEM and administrators can change it. |
 | `silkpool` | Silkpool's service account, the account every slot runs as, and its profile |
 | a service for each slot | `SilkpoolSlot` and the slot's number, which hosts the slot's runner as the service account |
 | the system `Path` | `C:\Program Files\Silkpool`, so a new PowerShell finds `silkpool` |
@@ -91,6 +99,7 @@ Before its slots get runners, Silkpool also adds entries that deny its service a
 
 Every slot runs its jobs as Silkpool's service account, `silkpool`: a standard local account that isn't an administrator, made when Silkpool is installed and deleted when it's uninstalled. Its password is random, and never stored. Each slot's processes run in a job object of their own.
 
+- **Only authorized GitHub users' jobs run.** A job runs only if the user it's for, the user who started or re-ran it and, for a pull request, the pull request's author are all on the list of authorized users of its target's GitHub connection. Otherwise the slot ends the job before any of its steps, `if: always()` ones included, GitHub marks it failed, and the Hub's Activity names who wasn't listed. The list starts as you: see [Authorized users](install-hub-linux.md#authorized-users). It doesn't defend against a compromised dependency or action in a listed user's own code, or a listed user's stolen token. A node whose Hub sends no list, as an older Hub doesn't, takes no jobs, and shows Degraded until the Hub is upgraded.
 - **Defended:** a job can't change the agent or its state. When its runner ends, nothing of the job is left running in its slot, and nothing in the slot's folders or its temporary folder carries over to the next job.
 - **Not defended:** kernel or OS privilege-escalation exploits, what a job can reach on your network, and one slot's job against another slot's on the same machine. Since every slot runs as one account, a job can end another slot's processes, and may reach its files. That's accepted because every slot on a node serves the same operator.
 - **Cleaned when every slot is idle:** the service account's profile, its scheduled tasks, its Recycle Bin, and any process it still has outside a slot. Until then, what a job leaves in those can reach a later job on any slot.
@@ -98,10 +107,34 @@ Every slot runs its jobs as Silkpool's service account, `silkpool`: a standard l
 - **Jobs a slot can't run:**
   - container jobs and service containers, which GitHub runs on Linux runners only;
   - anything that needs a signed-in desktop session.
-- **No caches are kept on purpose.** Use GitHub's `actions/cache` instead.
+- **Nothing else outlives a job, unless you turn the cache on.** Use GitHub's `actions/cache`, or turn on [the node's cache](#the-cache).
 - Silkpool's runners never serve public repositories.
 
 **Emergency stop** stops the node's running jobs. GitHub marks each one failed, and the node stays Paused indefinitely until you resume it. [Everyday use](everyday-use.md#emergency-stop) gives it in the tray app, the CLI and the dashboard.
+
+## The cache
+
+The cache is a folder that outlives jobs, for builds that need a warm disk to be fast. It's off until you turn it on:
+
+```powershell
+silkpool cache on                                   # with a 50 GB cap
+silkpool cache on --cap 100GB
+silkpool cache on --folder "D:\Silkpool cache"
+silkpool cache                                      # its cap, its size, and where it is
+silkpool cache empty
+silkpool cache off
+```
+
+The node's page on the dashboard has the same controls, except the folder.
+
+- **Jobs find it as `$env:SILKPOOL_CACHE`.** Point build caches there, such as `CARGO_TARGET_DIR`, `UV_CACHE_DIR` or npm's cache. `RUNNER_TOOL_CACHE` is in it too, so the `setup-*` actions keep what they download.
+- **One folder for each repository or runner group the node serves.** Every slot serving it shares the folder, and may write to it at the same moment as another slot. Use tools that lock what they share, as cargo, uv and npm do, or give each job's entries names of their own.
+- **Another target's jobs never see it.** When the node stops serving a target, its folder is deleted before any other target's next job, which waits until no slot is running a job.
+- **What it trusts:** any job of the target, from any branch or pull request, can change what later jobs of that target read. That's more than `actions/cache` allows, which keeps a pull request's cache from its base branch. Silkpool's runners only serve private repositories, so anyone who can start a job can already push code.
+- **What it costs:** up to its cap in disk. Past the cap, whole top-level entries of the folder go, least recently used first, once no slot is running a job. Between those moments it can grow past the cap. Its size is measured then too, and shown in `silkpool status` and on the node's page.
+- **Where it lives:** `C:\ProgramData\Silkpool\cache`, unless you name a folder with `--folder`, such as one on a faster or bigger drive. It can't be in `C:\ProgramData\Silkpool` or the profile of Silkpool's service account. Silkpool makes that folder, so it mustn't be there yet, and gives it permissions of its own, so what the drive grants every account doesn't reach it. The folder above it must be there already. The drive must be a fixed NTFS or ReFS drive, and no junction, link or mounted folder may lead to the folder.
+- **If its disk goes missing,** no slot gets a runner until it's back, since what's on it may be another target's. The node's page and `silkpool cache` say so.
+- **Emptying it** with `silkpool cache empty` or the dashboard deletes everything in it once no slot is running a job. **Turning it off** deletes the folder then, and so do removing the node and uninstalling Silkpool. Emergency stop leaves it alone.
 
 ## The machine's resources
 

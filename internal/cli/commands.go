@@ -87,6 +87,14 @@ func baseOf(e availability.Event) int64 {
 		return e.Base
 	case availability.SetBudget:
 		return e.Base
+	case availability.SetCache:
+		return e.Base
+	case availability.SetContainers:
+		return e.Base
+	case availability.SetDesktop:
+		return e.Base
+	case availability.SetDesktopAuto:
+		return e.Base
 	}
 	return 0
 }

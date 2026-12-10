@@ -72,19 +72,43 @@ type Node struct {
 	// applied. It differs from Availability.Budget only while a lowered
 	// memory budget is pending: its memory is then the one still in force.
 	InForce availability.Budget
+	// Cache is what the node knows of its cache folder, beside the
+	// setting in Availability.Cache.
+	Cache Cache
+	// Console is who the agent last said is signed in at the machine's
+	// console, or empty for nobody: the desktop slot is wanted only
+	// while it's the account desktop jobs run as.
+	Console string
 	// Slots are in order, numbered from 1: one for each slot up to the
 	// slot limit, plus any above it still occupied.
 	Slots []Slot
 	// Target names the node's target, a Hub-owned setting, or is empty
-	// if it has none.
+	// if it has none. It's the target of every slot SlotTargets don't
+	// name.
 	Target string
 	// Scope is what the target covers, which comes with it: the node keeps
-	// a job's run only if the target covers its repository.
+	// a job's run only if the target of the job's slot covers its
+	// repository.
 	Scope Scope
+	// SlotTargets give some slots a target of their own, a Hub-owned
+	// setting, each slot in at most one, in the order of their lowest
+	// slot. TargetOf gives a slot's target.
+	SlotTargets []SlotTarget
 	// RunnerApp is the runner application the Hub wants the node to run,
 	// a Hub-owned setting, or zero until the Hub has sent one. It isn't
 	// stored: it arrives in HubSettings on every connection.
 	RunnerApp RunnerApp
+	// Authorized are the GitHub logins whose jobs the node's runners run
+	// (ADR 0021), a Hub-owned setting from the latest HubSettings, or nil
+	// until the Hub has sent one. The Hub sends it on every connection,
+	// before it grants any runner, and the node has the agent write it
+	// where the slots' hook reads it whenever it changes. The agent hands
+	// it to the slots as it starts.
+	Authorized []string
+	// Unlisted reports that the Hub's latest HubSettings carried no list,
+	// as an older Hub's doesn't. The node then takes no runners, and
+	// retires its idle ones, whose hook would refuse every job.
+	Unlisted bool
 	// Installed is the version of the verified install new runners start
 	// from, or empty while the node has none. Installs are directories,
 	// not stored: Started brings the ones the agent finds.
@@ -162,6 +186,11 @@ type Slot struct {
 	// Degraded reports that the slot has been without a runner for
 	// longer than Grace, while getting one failed.
 	Degraded bool
+	// Desktop is the account the slot was last prepared for, and its
+	// runner requested for, as the desktop slot, or empty for the service
+	// account (ADR 0022). A preparation or a grant for another mode than
+	// the node's now is undone.
+	Desktop string
 	// Ended is the job the slot's last runner held when it ended, kept
 	// until the slot's reset copies the runner's logs and the node records
 	// it, or zero.
@@ -258,7 +287,22 @@ type Runner struct {
 	// WorkerUp reports that the worker of its job is up.
 	WorkerUp bool
 	// Version is the version of the install its listener started from.
-	Version    string
+	Version string
+	// Containers reports that it started while the node's cache had
+	// containers on, with a container engine of its own (#380).
+	Containers bool
+	// Desktop is the account it runs as, in that account's own session,
+	// as the desktop slot's runner, or empty for the service account
+	// (ADR 0022). Approval is where its desktop job's approval stands,
+	// and ApprovalDue when a job still waiting is denied.
+	Desktop     string
+	Approval    Approval
+	ApprovalDue time.Time
+	// Hooked reports that its listener started with the job-started hook
+	// that refuses unauthorized users' jobs (ADR 0021), as every runner
+	// this version starts does. One an older agent started, which a
+	// restarted agent finds alive, isn't: it's retired while idle.
+	Hooked     bool
 	Retirement Retirement
 	// RetireAttempts counts unanswered or refused requests to retire it,
 	// and RetireAt is when to ask again, or zero while a request is out.
@@ -506,6 +550,9 @@ func (n Node) DegradedSlots() []Slot {
 
 // wants reports whether n wants s to have a runner.
 func (n Node) wants(s Slot) bool {
+	if d := n.desktopOf(s.Number); d != "" && !n.signedIn(d) {
+		return false
+	}
 	return n.Availability.Intent == availability.OnDuty && s.Number <= n.Availability.SlotLimit
 }
 
@@ -522,6 +569,8 @@ func (n Node) deadline() time.Time {
 	for _, s := range n.Slots {
 		wanted, r := n.wants(s), s.Runner
 		switch {
+		case s.Phase == Free && wanted && n.Unlisted:
+			// It waits for a list, not a time.
 		case s.Phase == Free && wanted, s.Phase == RetryingReset, s.Phase == RetryingDelete:
 			times = append(times, s.Failure.RetryAt)
 		case s.Phase != Hosting:
@@ -536,6 +585,9 @@ func (n Node) deadline() time.Time {
 		}
 		if wanted && s.Failure.Attempts > 0 && !s.Degraded && !s.RunnerlessSince.IsZero() {
 			times = append(times, s.RunnerlessSince.Add(Grace))
+		}
+		if s.Phase == Hosting && r.Approval == Waiting {
+			times = append(times, r.ApprovalDue)
 		}
 	}
 	times = slices.DeleteFunc(times, time.Time.IsZero)

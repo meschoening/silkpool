@@ -98,12 +98,17 @@ func (s *Slots) NoteClaims(note func(roleaccount.Claim) error) {
 // temporary folder, TMPDIR to its runners (TempDir), the account's, mode
 // 0700. Then it runs the account-wide clean if it's due, holding the slot
 // while it waits for every slot to be idle, once the clean has been due
-// for CleanWithin (cleanFirst). A clean that fails fails the slot.
+// for CleanWithin (cleanFirst), and readies the cache's folder, holding
+// the slot while a folder another target filled is still there
+// (cacheFirst). A clean or a tidy that fails fails the slot.
 func (s *Slots) Prepare(ctx context.Context, n int) error {
 	if err := s.prepare(ctx, n); err != nil {
 		return err
 	}
-	return s.cleanFirst(ctx)
+	if err := s.cleanFirst(ctx); err != nil {
+		return err
+	}
+	return s.cacheReady(ctx, n)
 }
 
 // prepare is Prepare without the clean: the slot's folders, the
