@@ -94,7 +94,7 @@ func (service) Execute(args []string, requests <-chan svc.ChangeRequest, status 
 			}
 		}
 	}()
-	h := host{spec: spec, logon: s4u, grace: Grace, owner: winacl.WellKnown(windows.WinLocalSystemSid)}
+	h := host{spec: spec, logon: s4u, grace: Grace, owner: winacl.WellKnown(windows.WinLocalSystemSid), giveWay: true}
 	code, err := h.run(c.stop, c.kill, func(int) {
 		status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
 	})
@@ -153,6 +153,70 @@ type host struct {
 	// owner is the account the node job and the slot's job are open to
 	// alone: SYSTEM, or in tests their own account.
 	owner *windows.SID
+	// giveWay is whether the host holds the slot's job below normal
+	// priority once its listener has started (giveWayOnceStarted), which
+	// takes SeIncreaseBasePriorityPrivilege. Only tests that run without
+	// it go without.
+	giveWay bool
+}
+
+// startedPoll is how often the host reads the listener's log for the
+// line that says it has started.
+const startedPoll = 250 * time.Millisecond
+
+// giveWayOnceStarted holds the slot's job, job, to the BELOW_NORMAL
+// priority class once the listener's log says it has started, listening
+// or running a job, so that from then on the listener, and any job it
+// runs, gives way on CPU to the machine's other work (ADR 0014), and
+// notes it in log. Until then, the listener runs at normal priority, as
+// the host does. Windows' priority classes are strict: on a machine
+// whose other work keeps every CPU busy, a listener that starts below
+// normal gets almost no CPU, and never got through .NET's start to
+// listening before the node gave up on it and started another, which
+// fared no better (#424). Its start costs the machine a few seconds of
+// CPU, once a runner. A host that can't lower the job notes why, and
+// its listener runs on at normal priority. stop ends the watch, and
+// returns once it has.
+func (h host) giveWayOnceStarted(job windows.Handle, log io.Writer) (stop func()) {
+	done, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		var scan startScan
+		tick := time.NewTicker(startedPoll)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+			}
+			if started, _ := scan.readFile(h.spec.Log); !started {
+				continue
+			}
+			if err := belowNormal(job); err != nil {
+				note(log, "can't hold the listener's job below normal priority, so it runs on at normal priority: %v", err)
+				return
+			}
+			note(log, "the listener has started, so its job gives way on CPU to the machine's other work")
+			return
+		}
+	}()
+	return func() {
+		close(done)
+		<-ended
+	}
+}
+
+// readFile reads the log at path, as read does. The host opens it for
+// each read, so it never holds the log open between them. A log that
+// isn't there yet says nothing.
+func (s *startScan) readFile(path string) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	return s.read(f)
 }
 
 // Terminated is the exit code of a listener whose job the host
@@ -167,7 +231,8 @@ const Terminated = 1
 // run returns only once nothing runs in the job.
 //
 // The host's own failures, and its terminations, are noted in the
-// listener's log, which the agent tails.
+// listener's log, which the agent tails. So is how each of the job's
+// workers ended, once the listener has exited after Ctrl+C (WorkerNote).
 func (h host) run(stop, kill <-chan struct{}, started func(pid int)) (uint32, error) {
 	log, err := os.OpenFile(h.spec.Log, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
@@ -231,6 +296,10 @@ func (h host) host(log *os.File, stop, kill <-chan struct{}, started func(pid in
 		return 0, fmt.Errorf("starting the listener: %w", err)
 	}
 	pid := cmd.Process.Pid
+	if h.giveWay {
+		stop := h.giveWayOnceStarted(job, log)
+		defer stop() // before the job's handle closes
+	}
 	started(pid)
 	exited := make(chan struct{})
 	go func() { cmd.Wait(); close(exited) }()
@@ -238,13 +307,24 @@ func (h host) host(log *os.File, stop, kill <-chan struct{}, started func(pid in
 		note(log, "%s, so it ended the listener's job", why)
 		windows.TerminateJobObject(job, Terminated)
 	}
+	var workers []worker
+	defer func() {
+		for _, w := range workers {
+			windows.CloseHandle(w.handle)
+		}
+	}()
 	select {
 	case <-exited:
 	case <-kill:
 		terminate("it was told to")
 	case <-stop:
+		workers = h.workers(log, job)
 		if err := interrupt(uint32(pid)); err != nil {
 			terminate(fmt.Sprintf("it couldn't send the listener Ctrl+C (%v)", err))
+			for _, w := range workers {
+				windows.CloseHandle(w.handle)
+			}
+			workers = nil
 			break
 		}
 		select {
@@ -256,6 +336,14 @@ func (h host) host(log *os.File, stop, kill <-chan struct{}, started func(pid in
 		}
 	}
 	<-exited
+	for _, w := range workers {
+		ended := false
+		var code uint32
+		if ev, err := windows.WaitForSingleObject(w.handle, 0); err == nil && ev == windows.WAIT_OBJECT_0 {
+			ended = windows.GetExitCodeProcess(w.handle, &code) == nil
+		}
+		note(log, "%s", WorkerNote(w.pid, code, ended))
+	}
 	if err := endJob(job, jobEndLimit); err != nil {
 		return 0, err
 	}
@@ -278,5 +366,42 @@ func takeConfig(root string) (string, error) {
 
 // note adds the host's line to the listener's log.
 func note(log io.Writer, format string, args ...any) {
-	fmt.Fprintf(log, "Silkpool's slot host: "+format+"\n", args...)
+	fmt.Fprintf(log, NotePrefix+format+"\n", args...)
+}
+
+// A worker is a process of the slot's job running the runner root's
+// Worker, which the host keeps a handle to, to read how it ends.
+type worker struct {
+	pid    uint32
+	handle windows.Handle
+}
+
+// workers returns the processes in the slot's job that run the runner
+// root's Worker, as the host is about to send Ctrl+C. One it can't read
+// is left out, and noted.
+func (h host) workers(log io.Writer, job windows.Handle) []worker {
+	pids, err := jobPids(job)
+	if err != nil {
+		note(log, "couldn't look for the job's worker as it sent Ctrl+C: %v", err)
+		return nil
+	}
+	program := filepath.Join(h.spec.Root, Worker)
+	var found []worker
+	for _, pid := range pids {
+		p, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+			// It has ended.
+			continue
+		}
+		if err != nil {
+			note(log, "couldn't look at process %d of the job as it sent Ctrl+C: %v", pid, err)
+			continue
+		}
+		if name, err := imageOf(p); err != nil || !samePath(name, program) {
+			windows.CloseHandle(p)
+			continue
+		}
+		found = append(found, worker{pid: pid, handle: p})
+	}
+	return found
 }

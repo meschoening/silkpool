@@ -226,3 +226,11 @@ Every command also prints JSON with `--json`, for scripts to read. A command tha
 | 2 | a usage error, such as a command that asks with no terminal to ask on |
 | 3 | it couldn't ask the agent, such as when its service isn't running |
 | 4 | Not confirmed: the connection to Silkpool's service dropped before it answered, twice, so it may or may not have applied. Run `silkpool status` to see whether it applied. |
+
+`silkpool` writes UTF-8. On Windows, PowerShell, 5.1 and 7 alike, decodes a program's output that it captures or pipes, as in `silkpool status | Out-File status.txt`, `silkpool status | Select-String Paused` or `$s = silkpool status --json`, with `[Console]::OutputEncoding`, which in a new window is the machine's OEM code page, such as 437. Then its `…` reads `ΓÇª` and its `·` reads `┬╖`, and so would any other character outside ASCII, such as in a node's name. Run straight to the window, with nothing capturing it, it reads right. In a script that captures it, first run:
+
+```powershell
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+```
+
+`install.ps1` does this itself while it runs `silkpool install` and `silkpool enroll`, and puts the window's encoding back afterwards.

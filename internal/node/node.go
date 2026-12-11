@@ -302,7 +302,12 @@ type Runner struct {
 	// that refuses unauthorized users' jobs (ADR 0021), as every runner
 	// this version starts does. One an older agent started, which a
 	// restarted agent finds alive, isn't: it's retired while idle.
-	Hooked     bool
+	Hooked bool
+	// Agent is the version of the agent that started its listener, empty
+	// from an agent that didn't record it. One another version started,
+	// which an upgraded agent finds alive, is retired while idle, so that
+	// every runner is set up as the running agent sets it up (#434).
+	Agent      string
 	Retirement Retirement
 	// RetireAttempts counts unanswered or refused requests to retire it,
 	// and RetireAt is when to ask again, or zero while a request is out.

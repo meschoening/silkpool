@@ -202,7 +202,7 @@ func New(s *agentstore.Store, c Config) *Agent {
 	if log == nil {
 		log = slog.Default()
 	}
-	c.Resources.OSVersion = c.Machine.OSVersion
+	c.Resources.OSVersion, c.Resources.Agent = c.Machine.OSVersion, c.Machine.AgentVersion
 	return &Agent{
 		store: s, c: c, log: log,
 		jobs:     make(chan func()),

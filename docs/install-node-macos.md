@@ -159,7 +159,7 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.meschoening.sil
 curl -fsSL https://github.com/meschoening/silkpool/releases/download/v<hub version>/install.sh | sudo sh
 ```
 
-The package restarts the agent and the tray app, and running jobs carry on through the restart. The node stays enrolled. One tray app runs afterwards, whether it was started at sign-in or opened by hand: a tray app opened while another runs in the same account quits at once.
+The package restarts the agent and the tray app, and running jobs carry on through the restart. Once the new agent starts, it asks to retire each idle runner the old version started, and replaces it with one the new version sets up once it's retired. A runner that already holds a job, or takes one before its retirement goes through, finishes that job first, and its slot's next runner is the new version's. The node stays enrolled. One tray app runs afterwards, whether it was started at sign-in or opened by hand: a tray app opened while another runs in the same account quits at once.
 
 Going back a version isn't supported: the package refuses to install an older version over a newer one. The copy isn't a way back either, so don't put it in place of the agent's state folder.
 

@@ -39,13 +39,15 @@
 // The node job (NodeJob), which the agent keeps, is a named job object
 // open to SYSTEM alone that holds every slot's job, so the node's budget
 // bounds them together (ADR 0014): a job memory limit, which counts
-// commit, a CPU rate hard cap, and always the BELOW_NORMAL priority
-// class. The host holds it while its listener runs, so it outlives an
-// agent restart with its limits, and starts nothing without it. A commit
-// past the memory limit fails while its process carries on, and the
-// agent's Watch names the slot whose job held the process, from the
-// message Windows sends with its process ID. Built in "Build the node
-// budget on Windows".
+// commit, and a CPU rate hard cap. The host holds the slot's own job at
+// the BELOW_NORMAL priority class once its listener has started, not
+// before, since Windows would starve the listener's start on a busy
+// machine (#424). The host holds the node job while its listener runs,
+// so it outlives an agent restart with its limits, and starts nothing
+// without it. A commit past the memory limit fails while its process
+// carries on, and the agent's Watch names the slot whose job held the
+// process, from the message Windows sends with its process ID. Built in
+// "Build the node budget on Windows".
 //
 // What doesn't need Windows, the spec, the listener's environment, the
 // copies, the rules for moving a service between them and the node job's

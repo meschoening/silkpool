@@ -23,8 +23,10 @@ import (
 // folder in it, each the agent's and the Administrators' alone,
 // protected from what's above, so nothing a data drive's root grants
 // (Authenticated Users may change it, by default) reaches them, but for
-// the service account passing through, so it reaches data by its path
-// whether its token bypasses traverse checking or not (ADR 0023); and
+// the service account passing through and reading their attributes, so
+// it reaches data by its path whether its token bypasses traverse
+// checking or not (ADR 0023), and can stat each folder on the way
+// (traverseOnly); and
 // that folder, data, which also gives the service account full
 // control, inherited by what its jobs make there. So the account reaches data by its path
 // without seeing anything else in the root. None may be a link or a
@@ -96,12 +98,16 @@ func checkCacheRoot(root string) error {
 }
 
 // traverseOnly is what a cache's folder above data gives the service
-// account: passing through it, and no more.
-const traverseOnly = windows.SYNCHRONIZE | windows.FILE_TRAVERSE
+// account: passing through it and reading its attributes, but not
+// listing it. Node's fs.realpath, which its module loader uses, lstats
+// every folder on a path, and libuv's lstat opens each for its
+// attributes. Without listing the folder above, which would grant that
+// too, the account needs the right on the folder itself (#433).
+const traverseOnly = windows.SYNCHRONIZE | windows.FILE_TRAVERSE | windows.FILE_READ_ATTRIBUTES
 
 // cacheFolderAt makes the folder path, the agent's, giving full control,
 // inherited, to the agent, the Administrators and full, if it's set, and
-// passing through, on this folder alone, to traversed, if it's set, or
+// traverseOnly, on this folder alone, to traversed, if it's set, or
 // gives it that descriptor again if it differs.
 func cacheFolderAt(path, agent, full, traversed string) error {
 	sids := []string{agent, "BA"}

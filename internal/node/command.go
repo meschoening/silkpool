@@ -180,6 +180,8 @@ func (a *applying) command(e Command) availability.Event {
 		a.replying.Refused = ErrNoContainers
 	case setsContainers && containers.On && !a.n.Availability.Cache.On:
 		a.replying.Refused = ErrContainersNeedCache
+	case setsContainers && containers.On && !a.n.Machine.Crun:
+		a.replying.Refused = ErrNoCrun
 	case a.n.checkDesktop(e) != nil:
 		a.replying.Refused = a.n.checkDesktop(e)
 	default:

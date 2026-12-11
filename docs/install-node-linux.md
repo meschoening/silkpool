@@ -110,14 +110,14 @@ The node's page on the dashboard has the same controls, except the folder.
 
 ## Containers
 
-A job's `container:`, its service containers and `docker build` need a container engine, which a slot doesn't have until you turn containers on. They need [the cache](#the-cache) on, since it keeps their images. First install Podman and a `docker` command from your distribution:
+A job's `container:`, its service containers and `docker build` need a container engine, which a slot doesn't have until you turn containers on. They need [the cache](#the-cache) on, since it keeps their images. First install Podman, crun and a `docker` command from your distribution:
 
 ```sh
-sudo apt-get install podman podman-docker     # Ubuntu and Debian
-sudo dnf install podman podman-docker         # Fedora
+sudo apt-get install podman crun podman-docker     # Ubuntu and Debian
+sudo dnf install podman crun podman-docker         # Fedora
 ```
 
-Docker's own CLI works in place of `podman-docker`, if it's installed already. Then:
+Docker's own CLI works in place of `podman-docker`, if it's installed already. Name crun even if Podman is installed: a machine that has runc already, as one with Docker's daemon does, gets no crun with Podman, and the engines need crun (see What doesn't work). Silkpool looks for it as it starts, so if you install crun afterwards, restart it with `sudo systemctl restart silkpool`. Then:
 
 ```sh
 silkpool containers on
@@ -133,8 +133,8 @@ The node's page on the dashboard has the same switch, under Cache.
 - **What it loosens:** rootless containers can't run under four of the runner's sandbox settings, so the engine's unit runs without them: `NoNewPrivileges`, since `newuidmap` and `newgidmap` are set-user-ID; and `ProtectKernelTunables`, `ProtectKernelLogs` and `ProtectHostname`, whose masks over `/proc` keep a container from mounting a `/proc` of its own. It also gets `/dev/net/tun`. The runner's unit, where a job's own steps run, keeps them all. A container runs in a user namespace where your machine's root isn't mapped, so its set-user-ID programs give a container nothing. As with a slot, nothing defends against a kernel exploit, and user namespaces give a job more of the kernel to try one on.
 - **Subordinate IDs:** while containers are on, Silkpool gives the service account 65,536 subordinate UIDs and GIDs in `/etc/subuid` and `/etc/subgid`, after every other account's, unless it has some already. A container's users run as them. Turning containers off takes them away, and deletes the images, once no slot is running a job.
 - **Networks:** a container reaches your network as its job does. A port a job publishes, such as a service container's `ports:`, is open on the machine's addresses while the job runs, as with Docker.
-- **What doesn't work:** a container's own memory and CPU limits, such as `--memory` or `--cpus`, since the engine runs without cgroups of its own: the node's budget bounds them together. And a cache on a disk that's itself an overlay, as inside a container: images are kept with overlayfs, which needs a disk such as ext4, XFS or Btrfs.
-- **If something's missing,** such as Podman, `newuidmap` or a `docker` command, no slot gets a runner, and the node shows Degraded, naming what to install. Install it, or turn containers off.
+- **What doesn't work:** a container's own memory and CPU limits, such as `--memory` or `--cpus`, since the engine runs without cgroups of its own: the node's budget bounds them together. And runc in place of crun: Podman runs a container without cgroups of its own only with crun, so `silkpool containers on` refuses a machine without it. And a cache on a disk that's itself an overlay, as inside a container: images are kept with overlayfs, which needs a disk such as ext4, XFS or Btrfs.
+- **If something's missing,** such as Podman, crun, `newuidmap` or a `docker` command, no slot gets a runner, and the node shows Degraded, naming what to install. Install it, or turn containers off.
 
 ## The machine's resources
 
@@ -173,7 +173,7 @@ Running jobs carry on while the agent is stopped. Then run the install command o
 curl -fsSL https://github.com/meschoening/silkpool/releases/download/v<hub version>/install.sh | sudo sh
 ```
 
-The package restarts the agent, and running jobs carry on through the restart.
+The package restarts the agent, and running jobs carry on through the restart. Once the new agent starts, it asks to retire each idle runner the old version started, and replaces it with one the new version sets up once it's retired. A runner that already holds a job, or takes one before its retirement goes through, finishes that job first, and its slot's next runner is the new version's.
 
 Going back a version isn't supported: the package refuses to install an older version over a newer one. The copy isn't a way back either, so don't put it in place of the agent's state folder. The agent numbers each event it reports, and the Hub drops any whose number it has already stored, so it would drop the events the node records next.
 

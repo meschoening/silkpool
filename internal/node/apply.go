@@ -327,7 +327,7 @@ func (a *applying) granted(e Granted) {
 		return
 	}
 	containers, desktop := a.n.Availability.Cache.Containers, s.Desktop
-	s.Phase, s.Runner = Hosting, Runner{Name: e.Runner, Started: a.now, Version: a.n.Installed, Containers: containers, Desktop: desktop, Hooked: true}
+	s.Phase, s.Runner = Hosting, Runner{Name: e.Runner, Started: a.now, Version: a.n.Installed, Containers: containers, Desktop: desktop, Hooked: true, Agent: a.n.Machine.Agent}
 	a.emit(StartListener{Slot: s.Number, Runner: e.Runner, Version: a.n.Installed, Containers: containers, Desktop: desktop})
 }
 
@@ -566,13 +566,14 @@ func (a *applying) settleSlot(s *Slot) {
 // due for another attempt, or if it's idle on an install new runners no
 // longer start from, or with or without a container engine while new
 // runners start otherwise (#380), or with no job-started hook, as an
-// older agent started it, or while the node has no list of authorized
+// older agent started it, or by another version of the agent than the
+// one running (#434), or while the node has no list of authorized
 // users (ADR 0021), or as another account than new runners of its slot
 // run as (ADR 0022); takes it back if it's wanted again;
 // and acts on its deadlines.
 func (a *applying) settleRunner(s *Slot, wanted bool) {
 	r := &s.Runner
-	outdated := a.n.outdated(*r) || r.Containers != a.n.Availability.Cache.Containers || a.n.Unlisted || !r.Hooked || r.Desktop != a.n.desktopOf(s.Number)
+	outdated := a.n.outdated(*r) || r.Containers != a.n.Availability.Cache.Containers || a.n.Unlisted || !r.Hooked || r.Agent != a.n.Machine.Agent || r.Desktop != a.n.desktopOf(s.Number)
 	if r.Retirement == Retiring && !r.RetireAt.IsZero() && wanted && !outdated && (r.Listening || !r.Late) {
 		// The Hub didn't answer, and the runner is wanted again: the
 		// drain is cancelled.

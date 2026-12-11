@@ -89,13 +89,17 @@ type Cache struct {
 }
 
 // Machine is a node.Machine's stored form: RAM in bytes, the logical
-// CPU count, whether it's a Mac, and the OS's version.
+// CPU count, whether it's a Mac or Linux, the OS's version, and the
+// agent's. Whether it has crun isn't kept: the agent looks for it at
+// every start, whose Started comes before any command that needs it
+// (#432).
 type Machine struct {
 	RAM       int64  `json:"ram,omitempty"`
 	CPUs      int    `json:"cpus,omitempty"`
 	MacOS     bool   `json:"macos,omitempty"`
 	Linux     bool   `json:"linux,omitempty"`
 	OSVersion string `json:"os_version,omitempty"`
+	Agent     string `json:"agent,omitempty"`
 }
 
 // AutoResume is an availability.AutoResume's stored form: its time of
@@ -135,6 +139,7 @@ type Runner struct {
 	Approval       string `json:"approval,omitempty"`
 	ApprovalDue    string `json:"approval_due,omitempty"`
 	Hooked         bool   `json:"hooked,omitempty"`
+	Agent          string `json:"agent,omitempty"`
 	Retirement     string `json:"retirement,omitempty"`
 	RetireAttempts int    `json:"retire_attempts,omitempty"`
 	RetireAt       string `json:"retire_at,omitempty"`
@@ -370,7 +375,7 @@ func FromNode(n node.Node) (Node, error) {
 	s := Node{
 		Enrolled:     n.Enrolled,
 		Availability: e.availability(n.Availability),
-		Machine:      Machine(n.Machine),
+		Machine:      Machine{RAM: n.Machine.RAM, CPUs: n.Machine.CPUs, MacOS: n.Machine.MacOS, Linux: n.Machine.Linux, OSVersion: n.Machine.OSVersion, Agent: n.Machine.Agent},
 		InForce:      Budget(n.InForce),
 		Cache:        Cache{Empties: n.Cache.Empties, Emptied: n.Cache.Emptied, Size: n.Cache.Size, Measured: Stamp(n.Cache.Measured), Error: n.Cache.Error},
 		Console:      n.Console,
@@ -419,7 +424,7 @@ func (s Node) ToNode() (node.Node, error) {
 	n := node.Node{
 		Enrolled:     s.Enrolled,
 		Availability: d.availability(s.Availability),
-		Machine:      node.Machine(s.Machine),
+		Machine:      node.Machine{RAM: s.Machine.RAM, CPUs: s.Machine.CPUs, MacOS: s.Machine.MacOS, Linux: s.Machine.Linux, OSVersion: s.Machine.OSVersion, Agent: s.Machine.Agent},
 		InForce:      availability.Budget(s.InForce),
 		Cache:        node.Cache{Empties: s.Cache.Empties, Emptied: s.Cache.Emptied, Size: s.Cache.Size, Measured: d.time(s.Cache.Measured), Error: s.Cache.Error},
 		Console:      s.Console,
@@ -599,6 +604,7 @@ func (e *encoder) slot(s node.Slot) Slot {
 			Approval:       code(e, approvals, r.Approval),
 			ApprovalDue:    Stamp(r.ApprovalDue),
 			Hooked:         r.Hooked,
+			Agent:          r.Agent,
 			Retirement:     code(e, retirements, r.Retirement),
 			RetireAttempts: r.RetireAttempts,
 			RetireAt:       Stamp(r.RetireAt),
@@ -806,6 +812,7 @@ func (d *decoder) slot(s Slot) node.Slot {
 			Approval:       value(d, approvals, r.Approval),
 			ApprovalDue:    d.time(r.ApprovalDue),
 			Hooked:         r.Hooked,
+			Agent:          r.Agent,
 			Retirement:     value(d, retirements, r.Retirement),
 			RetireAttempts: r.RetireAttempts,
 			RetireAt:       d.time(r.RetireAt),

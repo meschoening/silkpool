@@ -639,6 +639,10 @@ func (o *OS) follow(n int, runner string, report func(node.Event)) {
 				exit.Code = 0
 			}
 		}
+		if code := t.log.unreported; code != nil {
+			o.log.Warn("a stopped runner's worker ended without reporting its job to GitHub, which may show the job running until its own timeout",
+				"slot", n, "runner", runner, "job", t.log.job, "code", *code)
+		}
 		o.keep(runner, path)
 		report(node.ListenerExited{Runner: runner, Code: exit.Code, OutOfMemory: exit.OutOfMemory})
 	})

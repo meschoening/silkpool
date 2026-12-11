@@ -33,9 +33,19 @@ type Machine struct {
 	// machine, the only one whose slots run containers (#380).
 	MacOS bool
 	Linux bool
+	// Crun reports that a Linux machine has crun, the OCI runtime the
+	// slots' engines run containers with: Podman runs a container
+	// without cgroups of its own only with crun (#432). Without it, the
+	// node refuses to turn containers on.
+	Crun bool
 	// OSVersion is the OS's name and version, as diagnostics shows it,
 	// such as "macOS 27.2.1", or empty from an agent that didn't say.
 	OSVersion string
+	// Agent is the version of the agent running on the machine. A runner
+	// another version started is recycled while idle, since its listener
+	// still runs as that version set it up, such as in its old sandbox
+	// (#434).
+	Agent string
 }
 
 // budgets reports whether the node holds its slots to a budget on m: a

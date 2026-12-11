@@ -129,7 +129,7 @@ The node's page on the dashboard has the same controls, except the folder.
 
 - **Jobs find it as `$env:SILKPOOL_CACHE`.** Point build caches there, such as `CARGO_TARGET_DIR`, `UV_CACHE_DIR` or npm's cache. `RUNNER_TOOL_CACHE` is in it too, so the `setup-*` actions keep what they download.
 - **One folder for each repository or runner group the node serves.** Every slot serving it shares the folder, and may write to it at the same moment as another slot. Use tools that lock what they share, as cargo, uv and npm do, or give each job's entries names of their own.
-- **Another target's jobs never see it.** When the node stops serving a target, its folder is deleted before any other target's next job, which waits until no slot is running a job.
+- **Another target's jobs never see it.** When the node stops serving a target, its folder is deleted before any other target's next job, which waits until no slot is running a job. A job can pass through the cache's folder and its target's, and read their attributes, but can't list either.
 - **What it trusts:** any job of the target, from any branch or pull request, can change what later jobs of that target read. That's more than `actions/cache` allows, which keeps a pull request's cache from its base branch. Silkpool's runners only serve private repositories, so anyone who can start a job can already push code.
 - **What it costs:** up to its cap in disk. Past the cap, whole top-level entries of the folder go, least recently used first, once no slot is running a job. Between those moments it can grow past the cap. Its size is measured then too, and shown in `silkpool status` and on the node's page.
 - **Where it lives:** `C:\ProgramData\Silkpool\cache`, unless you name a folder with `--folder`, such as one on a faster or bigger drive. It can't be in `C:\ProgramData\Silkpool` or the profile of Silkpool's service account. Silkpool makes that folder, so it mustn't be there yet, and gives it permissions of its own, so what the drive grants every account doesn't reach it. The folder above it must be there already. The drive must be a fixed NTFS or ReFS drive, and no junction, link or mounted folder may lead to the folder.
@@ -138,7 +138,7 @@ The node's page on the dashboard has the same controls, except the folder.
 
 ## The machine's resources
 
-Slots always give way on CPU to the machine's other work: their processes run at below-normal priority. You can also give a node a **budget**: the most memory and CPU its slots may use together.
+Slots always give way on CPU to the machine's other work: once a slot's runner is listening, its processes run at below-normal priority. Each runner starts at normal priority, which takes a few seconds of CPU, so a busy machine can't keep it from coming online. You can also give a node a **budget**: the most memory and CPU its slots may use together.
 
 ```powershell
 silkpool budget --memory 4GB --cpus 2
@@ -152,6 +152,8 @@ silkpool budget --none
 ## Logs and diagnostics
 
 The agent's log is `C:\ProgramData\Silkpool\logs\agent.log`. Each runner's own logs are copied to `C:\ProgramData\Silkpool\logs\runners\<runner>\` when its job ends, and kept for 14 days, up to 1 GB in all, for an administrator to read there. The diagnostics report never includes them.
+
+When a stop's Ctrl+C reaches a runner whose job's worker is running, its `listener.log` there ends with a line saying how the worker ended, read from its exit code. A stopped job ends failed on GitHub only once it's reported. If the worker's exit code says it reported nothing, or it still ran as the listener ended, `agent.log` warns `a stopped runner's worker ended without reporting its job to GitHub`, with the runner, the job and the code. GitHub may then show the job running until its own timeout, and keep the runner's registration until then.
 
 `silkpool diagnostics` prints the node's diagnostics report on the machine, which works even when the Hub can't reach the node. On Windows it also shows each PowerShell's execution policy. While the node is connected, its page on the Hub's dashboard shows the same report: choose **Get its report** under Diagnostics. The Hub waits up to 30 seconds for it, and doesn't keep it.
 
@@ -174,7 +176,7 @@ Running jobs carry on while the agent is stopped: each slot's runner is a servic
 & ([scriptblock]::Create((irm https://github.com/meschoening/silkpool/releases/download/v<hub version>/install.ps1)))
 ```
 
-It stops and restarts only the agent's service, and running jobs carry on through the restart. The node stays enrolled. A tray app that's open starts itself again on the new version, and if yours isn't open, the install starts it. The old programs Windows still held are deleted when it next starts.
+It stops and restarts only the agent's service, and running jobs carry on through the restart. Once the new agent starts, it asks to retire each idle runner the old version started, and replaces it with one the new version sets up once it's retired. A runner that already holds a job, or takes one before its retirement goes through, finishes that job first, and its slot's next runner is the new version's. The node stays enrolled. A tray app that's open starts itself again on the new version, and if yours isn't open, the install starts it. The old programs Windows still held are deleted when it next starts.
 
 Going back a version isn't supported: the install refuses an older version over a newer one. The copy isn't a way back either, so don't put it in place of the agent's state folder.
 

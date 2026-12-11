@@ -10,7 +10,8 @@
 // with Commit, one transaction per event, which writes only the rows
 // whose body or position changed. The database is the pure-Go
 // modernc.org/sqlite, in WAL mode with synchronous=FULL, so a commit that
-// has returned survives a power loss.
+// has returned survives a power loss. Only a test may turn that off
+// (SkipSync).
 package store
 
 import (
@@ -21,6 +22,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	// The pure-Go SQLite driver, registered as "sqlite": Silkpool builds
 	// without cgo.
@@ -133,6 +135,19 @@ type damaged []string
 
 func (d damaged) Error() string { return "quick_check: " + strings.Join(d, "; ") }
 
+// skipSync, which SkipSync sets, makes Open give each database
+// synchronous=OFF instead of FULL.
+var skipSync atomic.Bool
+
+// SkipSync makes every database that Open opens from then on, in this
+// process, commit without syncing to disk (synchronous=OFF): a commit
+// that has returned still survives its process ending, but not a power
+// loss or a crash of the system. It's for a test that crashes its stores
+// only in process and makes many commits, such as the crash test, which
+// would otherwise wait on the disk to sync each one. Silkpool itself
+// never calls it.
+func SkipSync() { skipSync.Store(true) }
+
 // A DB is one end's database, open for that end alone: a service is the
 // only writer of its database.
 type DB struct {
@@ -195,7 +210,11 @@ func (d *DB) open(migrations []Migration, tooNew string) error {
 	if version > len(migrations) {
 		return TooNew{Path: d.path, Version: version, Supported: len(migrations), Fix: tooNew}
 	}
-	for _, p := range []string{"PRAGMA journal_mode = WAL", "PRAGMA synchronous = FULL"} {
+	synchronous := "PRAGMA synchronous = FULL"
+	if skipSync.Load() {
+		synchronous = "PRAGMA synchronous = OFF"
+	}
+	for _, p := range []string{"PRAGMA journal_mode = WAL", synchronous} {
 		if _, err := conn.ExecContext(ctx, p); err != nil {
 			return refuse(d.path, fmt.Errorf("%s: %w", p, err))
 		}

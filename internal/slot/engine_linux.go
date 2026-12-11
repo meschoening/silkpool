@@ -63,10 +63,25 @@ var toolPath = []string{"/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/
 // engine's settings, which only root may change, and its state.
 func (l Layout) Engine(n int) string { return filepath.Join(l.Folder(n), "engine") }
 
-// engineState is the folder slot n's engine keeps what it makes in: its
-// runtime folder, its socket, its containers, volumes and networks. The
-// service account owns it, mode 0700. The slot's reset deletes it.
+// engineState is the folder slot n's engine keeps what it makes on disk
+// in: its socket, its volumes and networks. The service account owns it,
+// mode 0700. The slot's reset deletes it.
 func (l Layout) engineState(n int) string { return filepath.Join(l.Engine(n), "state") }
+
+// engineRuntime is the runtime folder of an engine that runs as uid,
+// XDG_RUNTIME_DIR, in the engine's own /run (engineSandbox), which goes
+// with its unit: what Podman keeps while it runs, its containers' records
+// among it (runroot), and its network namespaces, with pasta's PID files.
+// It's where a rootless engine's is on a desktop, /run/user/<uid>, since
+// Ubuntu's AppArmor profile for pasta lets it write its PID file nowhere
+// else outside /tmp and /home (#429).
+func engineRuntime(uid int) string { return fmt.Sprintf("/run/user/%d", uid) }
+
+// makeRuntime is the shell command each of an engine's units runs before
+// Podman, in the same process, to make its runtime folder: systemd can't
+// mount one, since ProtectHome= hides /run/user, and drops what's mounted
+// under it.
+const makeRuntime = `mkdir -p -m 0700 "$XDG_RUNTIME_DIR"`
 
 // EngineSocket is the socket of slot n's engine, which its runner's jobs
 // reach as DOCKER_HOST.
@@ -107,12 +122,15 @@ func (s *Slots) containersReady(w node.ApplyCache) error {
 }
 
 // engineTools checks for what a slot's engine and its jobs need: Podman,
-// newuidmap and newgidmap able to map the account's subordinate IDs, a
+// crun (engineConfig), newuidmap and newgidmap able to map the account's subordinate IDs, a
 // docker command, and /dev/net/tun for the engine's network.
 func engineTools() error {
 	var missing []string
 	if _, err := findTool("podman"); err != nil {
 		missing = append(missing, "podman")
+	}
+	if !HasCrun() {
+		missing = append(missing, "crun, which Podman runs the engines' containers with")
 	}
 	for _, name := range []string{"newuidmap", "newgidmap"} {
 		path, err := findTool(name)
@@ -130,6 +148,15 @@ func engineTools() error {
 		return &CantStart{fmt.Sprintf("Containers are on, but this machine has no %s. Install what's missing, or turn containers off with `silkpool containers off`.", list(missing))}
 	}
 	return nil
+}
+
+// HasCrun reports whether the machine has crun, the OCI runtime the
+// slots' engines run containers with. Podman runs a container without
+// cgroups of its own, as an engine does (engineConfig), only with crun:
+// with runc, docker create fails (#432).
+func HasCrun() bool {
+	_, err := findTool("crun")
+	return err == nil
 }
 
 // findTool returns the path of the program name in toolPath.
@@ -340,21 +367,28 @@ func (s *Slots) tidyContainers(w node.ApplyCache, root string) error {
 // folder, which root owns, for store, its target's images: Podman's
 // containers.conf, storage.conf and registries.conf, which the engine's
 // environment names, so that no file of the service account's changes
-// them. Its containers, volumes, networks and runtime state are kept in
-// the slot's engine state (engineState), which the reset deletes; with a
-// transient store, so are its containers' records, while its images are
-// kept in store. It runs without cgroups of its own: its unit's cgroup,
-// in the slots' slice, holds it to the node's budget, and the reset kills
-// it whole. Short names of images are looked for on Docker Hub, as
-// Docker does.
-func (s *Slots) engineConfig(n int, store string) error {
+// them. Its volumes and networks are kept in the slot's engine state
+// (engineState), which the reset deletes, and what it keeps while it runs,
+// with a transient store its containers' records too, in the runtime
+// folder of an engine that runs as uid (engineRuntime), which goes with
+// its unit; its images are kept in store. It runs without cgroups of its
+// own: its unit's cgroup, in the slots' slice, holds it to the node's
+// budget, and the reset kills it whole. That needs crun, which runtime
+// names for a runner's engine: Podman refuses runc a container without
+// cgroups (#432). The tidy's prune, which runs no container, names none,
+// so it runs on a machine that has lost crun too. Short names of images
+// are looked for on Docker Hub, as Docker does.
+func (s *Slots) engineConfig(n int, store string, uid int, runtime string) error {
 	dir, state := s.Engine(n), s.engineState(n)
+	if runtime != "" {
+		runtime = fmt.Sprintf("runtime = %q\n", runtime)
+	}
 	files := map[string]string{
 		"containers.conf": fmt.Sprintf(`[containers]
 cgroups = "disabled"
 
 [engine]
-cgroup_manager = "cgroupfs"
+%scgroup_manager = "cgroupfs"
 events_logger = "file"
 events_logfile_path = %q
 static_dir = %q
@@ -362,13 +396,13 @@ volume_path = %q
 
 [network]
 network_config_dir = %q
-`, filepath.Join(state, "events.log"), filepath.Join(state, "libpod"), filepath.Join(state, "volumes"), filepath.Join(state, "networks")),
+`, runtime, filepath.Join(state, "events.log"), filepath.Join(state, "libpod"), filepath.Join(state, "volumes"), filepath.Join(state, "networks")),
 		"storage.conf": fmt.Sprintf(`[storage]
 driver = "overlay"
 graphroot = %q
 runroot = %q
 transient_store = true
-`, store, filepath.Join(state, "storage")),
+`, store, filepath.Join(engineRuntime(uid), "storage")),
 		"registries.conf": `unqualified-search-registries = ["docker.io"]
 short-name-mode = "permissive"
 `,
@@ -399,15 +433,15 @@ func (s *Slots) engineFolders(n int, store string, uid, gid int) error {
 	return ownedDir(store, uid, gid, 0o700)
 }
 
-// engineEnvironment is the environment of slot n's engine: the service
-// account's home, its runtime folder in the engine's state, and the
-// settings engineConfig wrote.
-func (s *Slots) engineEnvironment(n int) []string {
+// engineEnvironment is the environment of slot n's engine, which runs as
+// uid: the service account's home, its runtime folder (engineRuntime),
+// and the settings engineConfig wrote.
+func (s *Slots) engineEnvironment(n, uid int) []string {
 	dir := s.Engine(n)
 	return []string{
 		"HOME=" + s.Home(),
 		"PATH=" + strings.Join(toolPath, ":"),
-		"XDG_RUNTIME_DIR=" + s.engineState(n),
+		"XDG_RUNTIME_DIR=" + engineRuntime(uid),
 		"CONTAINERS_CONF=" + filepath.Join(dir, "containers.conf"),
 		"CONTAINERS_STORAGE_CONF=" + filepath.Join(dir, "storage.conf"),
 		"CONTAINERS_REGISTRIES_CONF=" + filepath.Join(dir, "registries.conf"),
@@ -433,7 +467,7 @@ func (s *Slots) startEngine(ctx context.Context, n int, runner string, c servedC
 	if err := s.engineFolders(n, store, uid, gid); err != nil {
 		return fmt.Errorf("couldn't make slot %d's engine's folders: %w", n, err)
 	}
-	if err := s.engineConfig(n, store); err != nil {
+	if err := s.engineConfig(n, store, uid, "crun"); err != nil {
 		return fmt.Errorf("couldn't write slot %d's engine's settings: %w", n, err)
 	}
 	logPath := filepath.Join(s.RunnerLogs(runner), "engine.log")
@@ -447,11 +481,12 @@ func (s *Slots) startEngine(ctx context.Context, n int, runner string, c servedC
 		{"Description", dbus.MakeVariant(fmt.Sprintf("Silkpool container engine of runner %s in slot %d", runner, n))},
 		{"Type", dbus.MakeVariant("exec")},
 		{"WorkingDirectory", dbus.MakeVariant(s.engineState(n))},
-		// The link is made in the same process's /run as Podman's: each of
-		// a unit's commands gets a tmpfs of its own.
-		{"ExecStart", dbus.MakeVariant([]execCommand{{sh, []string{sh, "-c", `ln -s "$1" "$2" && exec "$3" --log-level=warn system service --time=0 "unix://$1"`,
+		// The runtime folder and the link are made in the same process's
+		// /run as Podman's: each of a unit's commands gets a tmpfs of its
+		// own.
+		{"ExecStart", dbus.MakeVariant([]execCommand{{sh, []string{sh, "-c", makeRuntime + ` && ln -s "$1" "$2" && exec "$3" --log-level=warn system service --time=0 "unix://$1"`,
 			"engine", s.EngineSocket(n), dockerLink, podman}, false}})},
-		{"Environment", dbus.MakeVariant(s.engineEnvironment(n))},
+		{"Environment", dbus.MakeVariant(s.engineEnvironment(n, uid))},
 		{"StandardOutputFileDescriptor", dbus.MakeVariant(dbus.UnixFD(log.Fd()))},
 		{"StandardErrorFileDescriptor", dbus.MakeVariant(dbus.UnixFD(log.Fd()))},
 		{"TimeoutStopUSec", dbus.MakeVariant(uint64(10 * time.Second / time.Microsecond))},
@@ -591,6 +626,10 @@ func (s *Slots) pruneStore(store string) error {
 	if err != nil {
 		return err
 	}
+	sh, err := findTool("sh")
+	if err != nil {
+		return err
+	}
 	a, err := s.owner()
 	if err != nil {
 		return err
@@ -609,7 +648,7 @@ func (s *Slots) pruneStore(store string) error {
 	if err := s.engineFolders(0, store, a.uid, a.gid); err != nil {
 		return err
 	}
-	if err := s.engineConfig(0, store); err != nil {
+	if err := s.engineConfig(0, store, a.uid, ""); err != nil {
 		return err
 	}
 	v, err := s.look()
@@ -623,8 +662,8 @@ func (s *Slots) pruneStore(store string) error {
 		{"Description", dbus.MakeVariant("Silkpool's prune of a cache's container images")},
 		{"Type", dbus.MakeVariant("exec")},
 		{"WorkingDirectory", dbus.MakeVariant(s.engineState(0))},
-		{"ExecStart", dbus.MakeVariant([]execCommand{{podman, []string{podman, "--log-level=error", "system", "prune", "--external", "--force"}, false}})},
-		{"Environment", dbus.MakeVariant(s.engineEnvironment(0))},
+		{"ExecStart", dbus.MakeVariant([]execCommand{{sh, []string{sh, "-c", makeRuntime + ` && exec "$1" --log-level=error system prune --external --force`, "prune", podman}, false}})},
+		{"Environment", dbus.MakeVariant(s.engineEnvironment(0, a.uid))},
 		{"AddRef", dbus.MakeVariant(true)},
 		{"CollectMode", dbus.MakeVariant("inactive-or-failed")},
 	}, s.engineSandbox(a.uid, a.gid, s.hidden(0, v), s.Home(), s.engineState(0), store))

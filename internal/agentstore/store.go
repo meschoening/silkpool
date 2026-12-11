@@ -315,7 +315,7 @@ func syncDir(dir string) error {
 
 // migrations make the agent's schema, one version each. A change to the
 // stored form adds one, and a golden file of the version it makes.
-var migrations = []store.Migration{createV1, addRefusedAt, addSlotTargets, addRefusals}
+var migrations = []store.Migration{createV1, addRefusedAt, addSlotTargets, addRefusals, addAgentVersion}
 
 // tooNew is what the operator can do about a database a newer Silkpool
 // wrote. The copy of the state folder made before upgrading isn't a way
@@ -344,6 +344,13 @@ func addSlotTargets(*sql.Tx) error { return nil }
 // bodies are JSON, and a job without a refusal ran, and a node without
 // desktop jobs has them off, so the tables don't change.
 func addRefusals(*sql.Tx) error { return nil }
+
+// addAgentVersion makes version 5, whose node's machine carries the
+// agent's version, and whose runners the version of the agent that
+// started them (#434). The bodies are JSON, and a runner without one is
+// an older agent's, which the running agent recycles while idle, so the
+// tables don't change.
+func addAgentVersion(*sql.Tx) error { return nil }
 
 func createV1(tx *sql.Tx) error {
 	for _, name := range []string{"settings", "node"} {

@@ -132,21 +132,16 @@ type NodeJob struct {
 	// owner is the only account that may open the job, and the slots'
 	// jobs: SYSTEM, or in tests their own account.
 	owner *windows.SID
-	// priority is whether the job holds its processes below normal
-	// priority, which takes SeIncreaseBasePriorityPrivilege. Only tests
-	// that run without it go without.
-	priority bool
 }
 
 // OpenNodeJob makes the node job name, or opens it if it's there, as
 // after an agent restart while slots run. It refuses a job of that name
-// that isn't SYSTEM's alone. A job it makes holds its processes below
-// normal priority from the start; one that's there keeps its limits.
+// that isn't SYSTEM's alone. One that's there keeps its limits.
 func OpenNodeJob(name string) (*NodeJob, error) {
-	return openNodeJob(name, winacl.WellKnown(windows.WinLocalSystemSid), true)
+	return openNodeJob(name, winacl.WellKnown(windows.WinLocalSystemSid))
 }
 
-func openNodeJob(name string, owner *windows.SID, priority bool) (*NodeJob, error) {
+func openNodeJob(name string, owner *windows.SID) (*NodeJob, error) {
 	h, existed, err := createJob(name, owner)
 	if err != nil {
 		return nil, fmt.Errorf("making the node job %s: %w", name, err)
@@ -155,7 +150,7 @@ func openNodeJob(name string, owner *windows.SID, priority bool) (*NodeJob, erro
 		windows.CloseHandle(h)
 		return nil, fmt.Errorf("the node job %s isn't Silkpool's, so it won't use it: %w", name, err)
 	}
-	j := &NodeJob{name: name, handle: h, owner: owner, priority: priority}
+	j := &NodeJob{name: name, handle: h, owner: owner}
 	if !existed {
 		if err := j.SetBudget(availability.Budget{}); err != nil {
 			j.Close()
@@ -174,8 +169,10 @@ func (j *NodeJob) Close() error { return windows.CloseHandle(j.handle) }
 func cpus() int { return int(windows.GetActiveProcessorCount(allProcessorGroups)) }
 
 // SetBudget holds the slots to the budget b: a job memory limit and a
-// CPU rate hard cap (LimitsFor), each set, or cleared where b has none,
-// and below normal priority whatever b is. A memory limit below what the
+// CPU rate hard cap (LimitsFor), each set, or cleared where b has none.
+// It sets no priority, and clears one an older agent set: each slot's
+// host holds its own job below normal priority once its listener has
+// started (#424). A memory limit below what the
 // slots have committed fails their next commits rather than ending
 // anything, but the node lowers it only once no slot holds a job.
 func (j *NodeJob) SetBudget(b availability.Budget) error {
@@ -188,15 +185,8 @@ func (j *NodeJob) SetBudget(b availability.Budget) error {
 		info.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_JOB_MEMORY
 		info.JobMemoryLimit = uintptr(l.Memory)
 	}
-	if j.priority {
-		if err := enablePrivilege(seIncreaseBasePriority); err != nil {
-			return fmt.Errorf("can't hold the slots below normal priority: %w", err)
-		}
-		info.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_PRIORITY_CLASS
-		info.BasicLimitInformation.PriorityClass = windows.BELOW_NORMAL_PRIORITY_CLASS
-	}
 	if _, err := windows.SetInformationJobObject(j.handle, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
-		return fmt.Errorf("can't set the node job's memory limit and priority: %w", err)
+		return fmt.Errorf("can't set the node job's memory limit: %w", err)
 	}
 	var rate cpuRateControl
 	if l.CPURate > 0 {
@@ -233,7 +223,6 @@ func (j *NodeJob) Limits() (Limits, error) {
 	if flags&windows.JOB_OBJECT_LIMIT_JOB_MEMORY != 0 {
 		l.Memory = uint64(info.JobMemoryLimit)
 	}
-	l.BelowNormal = flags&windows.JOB_OBJECT_LIMIT_PRIORITY_CLASS != 0 && info.BasicLimitInformation.PriorityClass == windows.BELOW_NORMAL_PRIORITY_CLASS
 	if rate.ControlFlags&cpuRateEnable != 0 && rate.ControlFlags&cpuRateHardCap != 0 {
 		l.CPURate = rate.CpuRate
 	}

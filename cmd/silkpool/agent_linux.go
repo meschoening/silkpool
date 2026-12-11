@@ -147,9 +147,10 @@ func machine() wire.Machine {
 // resources is what the node knows of this machine for its budget: its
 // RAM, as the kernel counts it for sysinfo(2) and /proc/meminfo, and
 // its logical CPU count. A machine whose RAM can't be read is one of
-// unknown size, which the node holds to no budget.
+// unknown size, which the node holds to no budget. It also says whether
+// the machine has crun, without which the node refuses containers (#432).
 func resources() node.Machine {
-	m := node.Machine{CPUs: runtime.NumCPU(), Linux: true}
+	m := node.Machine{CPUs: runtime.NumCPU(), Linux: true, Crun: slot.HasCrun()}
 	var info unix.Sysinfo_t
 	if err := unix.Sysinfo(&info); err == nil {
 		m.RAM = int64(info.Totalram) * int64(info.Unit)

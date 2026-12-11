@@ -159,6 +159,7 @@ var refusals = []struct {
 	{"cache-off", node.ErrCacheOff},
 	{"containers-need-cache", node.ErrContainersNeedCache},
 	{"no-containers", node.ErrNoContainers},
+	{"no-crun", node.ErrNoCrun},
 	{"no-desktop", node.ErrNoDesktop},
 	{"desktop-not-local", node.ErrDesktopNotLocal},
 	{"not-a-question", node.ErrNotAQuestion},

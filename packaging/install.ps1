@@ -160,6 +160,31 @@ function Remove-Folder([string]$dir) {
 	}
 }
 
+# Invoke-Silkpool runs a silkpool.exe with its arguments, and shows what
+# it prints, piped to the host, so that it's shown, not returned.
+# silkpool writes UTF-8, and PowerShell decodes what a program writes to
+# a pipe with [Console]::OutputEncoding, which in a new Windows
+# PowerShell console is the machine's OEM code page, such as 437, which
+# shows silkpool's ellipses and middle dots as other characters. So it
+# decodes it as UTF-8, and puts the console's encoding back afterwards.
+# A PowerShell with no console can't change it, and shows what it can.
+function Invoke-Silkpool([string]$exe, [string[]]$arguments) {
+	$encoding = $null
+	try {
+		$encoding = [Console]::OutputEncoding
+		[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+	} catch {
+		$encoding = $null
+	}
+	try {
+		& $exe @arguments | Out-Host
+	} finally {
+		if ($encoding) {
+			try { [Console]::OutputEncoding = $encoding } catch { }
+		}
+	}
+}
+
 function main([string]$Code) {
 	Set-StrictMode -Version 2.0
 	# Windows PowerShell 5.1's progress bar slows downloads to a crawl.
@@ -195,9 +220,7 @@ function main([string]$Code) {
 			fail "$zip has no $program, so nothing was installed"
 		}
 		Write-Host "Installing $zip with silkpool install"
-		# Piped to the host, so that what it prints is shown, not
-		# returned.
-		& $installer install | Out-Host
+		Invoke-Silkpool $installer @('install')
 		if ($LASTEXITCODE -ne 0) {
 			fail "silkpool install failed, exiting $LASTEXITCODE" $LASTEXITCODE
 		}
@@ -213,7 +236,7 @@ function main([string]$Code) {
 		if (-not (Test-Path -LiteralPath $installed -PathType Leaf)) {
 			fail "silkpool install put no $installed there, so this machine isn't enrolled"
 		}
-		& $installed enroll $Code | Out-Host
+		Invoke-Silkpool $installed @('enroll', $Code)
 		if ($LASTEXITCODE -ne 0) {
 			fail "silkpool enroll failed, exiting $LASTEXITCODE" $LASTEXITCODE
 		}

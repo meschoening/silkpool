@@ -20,7 +20,7 @@ import (
 
 // migrations make the Hub's schema, one version each. A change to the
 // stored form adds one, and a golden file of the version it makes.
-var migrations = []store.Migration{createV1, addRefusedAt, addSlotTargets, addAuthorized}
+var migrations = []store.Migration{createV1, addRefusedAt, addSlotTargets, addAuthorized, addAgentVersion}
 
 // tooNew is what the operator can do about a database a newer Silkpool
 // wrote. The copy of the state folder made before upgrading is the
@@ -54,6 +54,12 @@ func addSlotTargets(*sql.Tx) error { return nil }
 // label, and its history desktop jobs' answers: none of them shipped
 // before version 4, and a body without them has desktop jobs off.
 func addAuthorized(*sql.Tx) error { return nil }
+
+// addAgentVersion makes version 5, whose nodes' mirrors carry the
+// agent's version in their machine, and the version of the agent that
+// started each runner (#434). The bodies are JSON, and a mirror without
+// them has none, so the tables don't change.
+func addAgentVersion(*sql.Tx) error { return nil }
 
 func createV1(tx *sql.Tx) error {
 	for _, name := range tableNames {

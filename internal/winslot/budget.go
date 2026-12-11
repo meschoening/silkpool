@@ -32,22 +32,19 @@ type Limits struct {
 	// together, in cycles per 10,000 of the whole machine's, or 0 for
 	// none.
 	CPURate uint32
-	// BelowNormal says the job holds every process in it to the
-	// BELOW_NORMAL priority class, so the slots give way on CPU to the
-	// machine's other work.
-	BelowNormal bool
 }
 
 // LimitsFor returns the node job's limits for the budget b on a machine
 // of cpus logical CPUs: a memory budget is the job memory limit, and a
 // CPU budget of n CPUs is a hard cap of n/cpus of the machine, rounded
 // down, so the slots never get more than their n CPUs, though never
-// less than one cycle in 10,000. Whatever the budget, the job holds its
-// processes below normal priority. A budget of more CPUs than the
-// machine has, of a negative size, or for a machine of no CPUs is
+// less than one cycle in 10,000. Slots give way on CPU to the machine's
+// other work whatever the budget, but through each slot's own job, not
+// the node job's limits (giveWayOnceStarted). A budget of more CPUs than
+// the machine has, of a negative size, or for a machine of no CPUs is
 // refused.
 func LimitsFor(b availability.Budget, cpus int) (Limits, error) {
-	l := Limits{BelowNormal: true}
+	var l Limits
 	switch {
 	case b.Memory < 0:
 		return Limits{}, fmt.Errorf("a memory budget of %d bytes", b.Memory)

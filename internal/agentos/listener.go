@@ -10,6 +10,7 @@ import (
 
 	"github.com/meschoening/silkpool/internal/node"
 	"github.com/meschoening/silkpool/internal/secret"
+	"github.com/meschoening/silkpool/internal/winslot"
 )
 
 // The listener's own lines, after the time in UTC, as actions/runner's
@@ -35,13 +36,24 @@ type listenerLog struct {
 	job       string
 	completed bool
 	result    node.Result
+	// unreported is the exit code of a worker that, as the Windows slot
+	// host noted after a graceful stop, ended without reporting the job
+	// to GitHub (winslot.WorkerNote), once a note says so.
+	unreported *uint32
 }
 
 // line reads one line of the log, scrubbed, and returns the event it
 // tells the node, or nil. Each event comes once: the listener listens,
 // runs a job, and completes it, at most once each.
 func (l *listenerLog) line(runner, text string) node.Event {
-	m := listenerLine.FindStringSubmatch(secret.Scrub(text))
+	text = secret.Scrub(text)
+	if code, reported, ok := winslot.ParseWorkerNote(text); ok {
+		if !reported && l.unreported == nil {
+			l.unreported = &code
+		}
+		return nil
+	}
+	m := listenerLine.FindStringSubmatch(text)
 	if m == nil {
 		return nil
 	}

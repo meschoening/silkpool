@@ -4,9 +4,14 @@
    faint fill. The window is transparent over the OS's material, Acrylic
    on Windows and vibrancy on macOS, which also rounds its corners: 8 px
    on Windows 11, which fixes them for flyouts, and 12 px on macOS. So
-   the page draws no ground, radius or shadow of its own. */
+   the page draws no radius or shadow of its own, and on macOS no ground
+   either. On Windows it lays the opaque surface over Acrylic (#394): its
+   tint comes from the wallpaper and the theme, and the secondary text
+   on it measured 3.5:1 in the light theme and 2.7:1 in the dark one,
+   under the 4.5:1 it holds on the surface. */
 
 html, body { background: transparent; }
+:root[data-os="win"] body { background: var(--surface); }
 body { overflow: hidden; cursor: default; -webkit-user-select: none; user-select: none; }
 :root[data-os="mac"] { --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
 :root[data-os="win"] { --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }

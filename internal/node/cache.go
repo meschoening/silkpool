@@ -32,6 +32,12 @@ var ErrContainersNeedCache = errors.New("the node's cache is off: containers kee
 // GitHub runs container jobs on Linux runners alone (#380).
 var ErrNoContainers = errors.New("only a Linux node's slots run containers: GitHub runs container jobs on Linux runners alone")
 
+// ErrNoCrun refuses turning containers on on a Linux machine without
+// crun: the slots' engines run their containers without cgroups of
+// their own, which Podman does only with crun, not runc (#432). The agent
+// looks for it as it starts.
+var ErrNoCrun = errors.New("this machine has no crun, which the slots' engines run containers with. Install it (`sudo apt install crun` on Ubuntu and Debian, `sudo dnf install crun` on Fedora and RHEL), restart Silkpool with `sudo systemctl restart silkpool`, then turn containers on again")
+
 // A Cache is what the node knows of its cache folder, beside the setting
 // in Availability.Cache.
 type Cache struct {

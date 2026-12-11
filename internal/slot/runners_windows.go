@@ -25,7 +25,7 @@ import (
 
 // WorkerProgram is the runner application's worker program, in a
 // runner root, which the worker check looks for (WorkerUp).
-var WorkerProgram = filepath.Join("bin", "Runner.Worker.exe")
+var WorkerProgram = winslot.Worker
 
 // CheckAccount makes the machine's service account, or checks it for
 // drift, restoring what Silkpool owns, and records its SID in the agent's

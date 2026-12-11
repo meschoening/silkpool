@@ -39,6 +39,25 @@ func newSlotJob(name string, owner *windows.SID) (windows.Handle, error) {
 	return job, nil
 }
 
+// belowNormal holds every process in job, and every process it starts,
+// to the BELOW_NORMAL priority class, keeping the job's other limits.
+// It takes SeIncreaseBasePriorityPrivilege.
+func belowNormal(job windows.Handle) error {
+	if err := enablePrivilege(seIncreaseBasePriority); err != nil {
+		return err
+	}
+	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	if err := windows.QueryInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), nil); err != nil {
+		return fmt.Errorf("reading its limits: %w", err)
+	}
+	info.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_PRIORITY_CLASS
+	info.BasicLimitInformation.PriorityClass = windows.BELOW_NORMAL_PRIORITY_CLASS
+	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		return err
+	}
+	return nil
+}
+
 // startInJob starts cmd inside the slot's job, nested in the node job,
 // so that cmd and every process it starts are in both from their first
 // instruction: cmd starts suspended, goes into node, then into slot,
@@ -219,6 +238,11 @@ func programOf(pid uint32) (string, error) {
 		return "", err
 	}
 	defer windows.CloseHandle(p)
+	return imageOf(p)
+}
+
+// imageOf returns the full path of the program the process p runs.
+func imageOf(p windows.Handle) (string, error) {
 	buf := make([]uint16, windows.MAX_LONG_PATH)
 	n := uint32(len(buf))
 	if err := windows.QueryFullProcessImageName(p, 0, &buf[0], &n); err != nil {
