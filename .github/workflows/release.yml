@@ -254,8 +254,12 @@ jobs:
           pkgbuild --root pkg/root --component-plist "$components" --scripts pkg/scripts \
             --identifier io.github.meschoening.silkpool --version "$version" --install-location / \
             "$RUNNER_TEMP/silkpool.pkg"
-          productbuild --package "$RUNNER_TEMP/silkpool.pkg" --sign "$APPLE_INSTALLER_SIGNING_IDENTITY" \
-            --keychain "$SIGNING_KEYCHAIN" --timestamp "dist/silkpool_${version}_arm64.pkg"
+          # The staged distribution titles the .pkg, the name installer and
+          # the Installer app show, and names silkpool.pkg, found in
+          # RUNNER_TEMP.
+          productbuild --distribution pkg/distribution.xml --package-path "$RUNNER_TEMP" \
+            --sign "$APPLE_INSTALLER_SIGNING_IDENTITY" --keychain "$SIGNING_KEYCHAIN" --timestamp \
+            "dist/silkpool_${version}_arm64.pkg"
 
       # Anything but Accepted fails the job, with Apple's log of why.
       - name: Notarize and staple the .pkg

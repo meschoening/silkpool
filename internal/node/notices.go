@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/meschoening/silkpool/internal/availability"
 )
 
 // A node's notices are in "Define Silkpool's events, audit trail,
@@ -67,6 +69,12 @@ const (
 	// LaunchAgent, which Detail names, one a line. It's about something
 	// that happened.
 	NoticeDesktopLeftovers
+	// NoticeFullDiskAccess: a Mac's agent hasn't Full Disk Access while
+	// the node is paused (#463), so it would fail its slots with
+	// NoFullDiskAccess once resumed. It's a condition, about the node,
+	// which clears once the agent has it, or when the node goes on duty,
+	// whose slots then show NoFullDiskAccess themselves.
+	NoticeFullDiskAccess
 )
 
 func (k NoticeKind) String() string {
@@ -81,6 +89,8 @@ func (k NoticeKind) String() string {
 		return "desktop job waiting"
 	case NoticeDesktopLeftovers:
 		return "desktop job left something"
+	case NoticeFullDiskAccess:
+		return "no Full Disk Access"
 	}
 	return fmt.Sprintf("NoticeKind(%d)", int(k))
 }
@@ -108,6 +118,9 @@ func (n Node) conditions() []Notice {
 	var notices []Notice
 	if d := n.updateFailed(); d != "" {
 		notices = append(notices, Notice{Kind: NoticeUpdateFailed, Detail: d})
+	}
+	if n.NoFullDiskAccess && n.Availability.Intent != availability.OnDuty {
+		notices = append(notices, Notice{Kind: NoticeFullDiskAccess})
 	}
 	for _, s := range n.Slots {
 		if s.Failure.Reason == SlotExposed && !n.wants(s) {

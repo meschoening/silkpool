@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meschoening/silkpool/internal/node"
 	"github.com/meschoening/silkpool/internal/pool"
 	"github.com/meschoening/silkpool/internal/registration"
 	"github.com/meschoening/silkpool/internal/runnerapp"
@@ -411,11 +412,16 @@ func (a *applying) records(e registration.Event) {
 	a.hub.Records, effects = a.hub.Records.Apply(e, a.now)
 	a.wakes[recordsCore] = time.Time{}
 	for _, eff := range effects {
-		if w, ok := eff.(registration.WakeAt); ok {
-			a.wakes[recordsCore] = w.At
-			continue
+		switch eff := eff.(type) {
+		case registration.WakeAt:
+			a.wakes[recordsCore] = eff.At
+		case registration.RunCancelled:
+			// The Hub did it itself, so it writes it (ADR 0012).
+			a.keep(pool.Entry{Node: eff.Node, At: a.now, Origin: node.Origin{Surface: node.Hub},
+				What: pool.StrandedRunCancelled{Runner: eff.Runner, Run: eff.Run}})
+		default:
+			a.effects = append(a.effects, eff)
 		}
-		a.effects = append(a.effects, eff)
 	}
 }
 

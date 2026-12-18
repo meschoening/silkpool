@@ -7,6 +7,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/meschoening/silkpool/internal/node"
 )
 
 // CleanWithin is how long the service account may go without its
@@ -98,6 +100,7 @@ func (s *Slots) cleanIfIdle(ctx context.Context, wait bool) (bool, error) {
 	if len(recorded) > 0 {
 		return false, nil
 	}
+	s.waits.idle()
 	_, dirty := s.dirtySince()
 	if dirty {
 		clean := s.clean
@@ -116,6 +119,8 @@ func (s *Slots) cleanIfIdle(ctx context.Context, wait bool) (bool, error) {
 	if s.tidyDue(dirty) {
 		s.tidyCache()
 	}
+	// Every slot waiting for this goes ahead now.
+	s.resetDone()
 	return true, nil
 }
 
@@ -123,9 +128,13 @@ func (s *Slots) cleanIfIdle(ctx context.Context, wait bool) (bool, error) {
 // about to get a runner. If every slot is idle and the account needs its
 // clean, it runs it. If another slot holds a runner, the slot goes ahead,
 // unless the account has needed its clean for CleanWithin: then it holds
-// the slot, waiting for every slot to be idle, and runs the clean. A
-// clean that fails fails the slot.
+// the slot, waiting for every slot to be idle, and runs the clean. The
+// wait is reported to the preparation's Progress, so the node drains
+// (#492). A clean that fails fails the slot.
 func (s *Slots) cleanFirst(ctx context.Context) error {
+	startStep(ctx, StepClean)
+	w := s.waiter(ctx, node.WaitsForClean, StepClean)
+	defer w.done()
 	for {
 		since, dirty := s.dirtySince()
 		if !dirty {
@@ -139,11 +148,8 @@ func (s *Slots) cleanFirst(ctx context.Context) error {
 		if s.now().Sub(since) < CleanWithin {
 			return nil
 		}
-		select {
-		case <-done:
-		case <-time.After(holdPoll):
-		case <-ctx.Done():
-			return ctx.Err()
+		if err := w.wait(done); err != nil {
+			return err
 		}
 	}
 }
@@ -167,7 +173,8 @@ func (s *Slots) resetSignal() <-chan struct{} {
 	return s.resets
 }
 
-// resetDone wakes every held slot, since a slot's reset has finished.
+// resetDone wakes every held slot, since a slot's reset or the clean has
+// finished.
 func (s *Slots) resetDone() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

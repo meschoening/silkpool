@@ -49,6 +49,7 @@ type workflowJob struct {
 	Name         string    `json:"name"`
 	WorkflowName string    `json:"workflow_name"`
 	Status       string    `json:"status"`
+	RunnerID     int64     `json:"runner_id"`
 	Labels       []string  `json:"labels"`
 	CreatedAt    time.Time `json:"created_at"`
 	HTMLURL      string    `json:"html_url"`
@@ -117,12 +118,37 @@ func (c *Client) servedRepos(ctx context.Context, t Target) ([]Repository, error
 
 // queuedIn lists the queued jobs of repository r, through a token for t.
 func (c *Client) queuedIn(ctx context.Context, t Target, r Repository) ([]QueuedJob, error) {
+	jobs, err := c.jobsIn(ctx, t, r, runStatuses)
+	if err != nil {
+		return nil, err
+	}
+	out := []QueuedJob{}
+	for _, j := range jobs {
+		if j.Status != "queued" {
+			continue
+		}
+		labels := []string{}
+		for _, l := range j.Labels {
+			labels = append(labels, secret.Scrub(l))
+		}
+		out = append(out, QueuedJob{
+			Repository: r.FullName(), Run: j.RunID, RunAttempt: j.RunAttempt, Workflow: secret.Scrub(j.WorkflowName),
+			ID: j.ID, Name: secret.Scrub(j.Name), Labels: labels, Queued: j.CreatedAt.UTC(), URL: secret.Scrub(j.HTMLURL),
+		})
+	}
+	return out, nil
+}
+
+// jobsIn lists the latest attempt's jobs of each of repository r's runs
+// whose status is one of statuses, through a token for t. Each status
+// costs a call, and each run another.
+func (c *Client) jobsIn(ctx context.Context, t Target, r Repository, statuses []string) ([]workflowJob, error) {
 	// An organization target's token reaches every repository of the
 	// installation, so one token serves them all.
 	s := t.scope()
-	base := "/repos/" + url.PathEscape(r.Owner) + "/" + url.PathEscape(r.Name) + "/actions/runs"
+	base := runsPath(r.Owner, r.Name)
 	var runs []int64
-	for _, status := range runStatuses {
+	for _, status := range statuses {
 		got, err := list[workflowRun](ctx, c, s, base+"?status="+status+"&per_page=100", "workflow_runs")
 		if err != nil {
 			return nil, err
@@ -133,7 +159,7 @@ func (c *Client) queuedIn(ctx context.Context, t Target, r Repository) ([]Queued
 			}
 		}
 	}
-	out := []QueuedJob{}
+	var out []workflowJob
 	for _, run := range runs {
 		jobs, err := list[workflowJob](ctx, c, s, fmt.Sprintf("%s/%d/jobs?filter=latest&per_page=100", base, run), "jobs")
 		if err != nil {
@@ -143,21 +169,14 @@ func (c *Client) queuedIn(ctx context.Context, t Target, r Repository) ([]Queued
 			}
 			return nil, err
 		}
-		for _, j := range jobs {
-			if j.Status != "queued" {
-				continue
-			}
-			labels := []string{}
-			for _, l := range j.Labels {
-				labels = append(labels, secret.Scrub(l))
-			}
-			out = append(out, QueuedJob{
-				Repository: r.FullName(), Run: j.RunID, RunAttempt: j.RunAttempt, Workflow: secret.Scrub(j.WorkflowName),
-				ID: j.ID, Name: secret.Scrub(j.Name), Labels: labels, Queued: j.CreatedAt.UTC(), URL: secret.Scrub(j.HTMLURL),
-			})
-		}
+		out = append(out, jobs...)
 	}
 	return out, nil
+}
+
+// runsPath is the path of the workflow runs of repository owner/name.
+func runsPath(owner, name string) string {
+	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name) + "/actions/runs"
 }
 
 // countKey is the context key of a count of the requests a client sends.

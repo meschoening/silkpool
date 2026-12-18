@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="1">
+    <title>Silkpool</title>
+    <pkg-ref id="io.github.meschoening.silkpool"/>
+    <options customize="never" require-scripts="false" hostArchitectures="x86_64,arm64"/>
+    <choices-outline>
+        <line choice="default">
+            <line choice="io.github.meschoening.silkpool"/>
+        </line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="io.github.meschoening.silkpool" visible="false">
+        <pkg-ref id="io.github.meschoening.silkpool"/>
+    </choice>
+    <pkg-ref id="io.github.meschoening.silkpool" version="@VERSION@" onConclusion="none">silkpool.pkg</pkg-ref>
+</installer-gui-script>

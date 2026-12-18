@@ -860,6 +860,7 @@ func (s *Slots) cacheReady(ctx context.Context, n int) error {
 	if err != nil {
 		return err
 	}
+	startStep(ctx, StepContainers)
 	s.account.Lock()
 	defer s.account.Unlock()
 	// A tidy that took containers away meanwhile isn't undone: the slot is
@@ -884,8 +885,12 @@ func (s *Slots) cacheReady(ctx context.Context, n int) error {
 	return nil
 }
 
-// cacheFor is cacheFirst, returning the cache it readied.
+// cacheFor is cacheFirst, returning the cache it readied. Its wait is
+// reported to the preparation's Progress, so the node drains (#492).
 func (s *Slots) cacheFor(ctx context.Context) (node.ApplyCache, error) {
+	startStep(ctx, StepCache)
+	waiter := s.waiter(ctx, node.WaitsForCache, StepCache)
+	defer waiter.done()
 	for {
 		w := s.wantedCache()
 		s.account.Lock()
@@ -919,11 +924,8 @@ func (s *Slots) cacheFor(ctx context.Context) (node.ApplyCache, error) {
 			}
 			continue
 		}
-		select {
-		case <-done:
-		case <-time.After(holdPoll):
-		case <-ctx.Done():
-			return w, ctx.Err()
+		if err := waiter.wait(done); err != nil {
+			return w, err
 		}
 	}
 }

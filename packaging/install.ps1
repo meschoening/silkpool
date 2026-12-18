@@ -3,13 +3,16 @@
 #
 #   & ([scriptblock]::Create((irm https://github.com/meschoening/silkpool/releases/download/v<version>/install.ps1)))
 #   & ([scriptblock]::Create((irm .../install.ps1))) -Code <enrollment code>
+#   & ([scriptblock]::Create((irm .../install.ps1))) -Code <enrollment code> -Name <name>
 #
 # It downloads the release's zip for this machine, checks it against the
 # release's SHA256SUMS, extracts it to a temporary folder, and runs
 # silkpool.exe install from there, which installs Silkpool into Program
 # Files and starts its service. Given an enrollment code, it then waits
-# for the service and enrolls the machine. An upgrade is the same command
-# for the newer release, without a code.
+# for the service and enrolls the machine, under the node name given with
+# -Name, if one is: silkpool enroll checks the name, so a name it refuses
+# fails install.ps1 after the install, with enroll's exit code. An
+# upgrade is the same command for the newer release, without a code.
 #
 # It's written for Windows PowerShell 5.1, which every Windows has, and
 # runs in PowerShell 7 too. It's plain ASCII, since Windows PowerShell
@@ -17,7 +20,7 @@
 #
 # Everything runs from main, on the last lines, so a download cut short
 # runs nothing.
-param([string]$Code)
+param([string]$Code, $Name)
 
 # The release's build fills these in.
 $version = '@VERSION@'
@@ -185,8 +188,41 @@ function Invoke-Silkpool([string]$exe, [string[]]$arguments) {
 	}
 }
 
-function main([string]$Code) {
+# Get-EnrollArguments returns silkpool enroll's arguments for a code and
+# a name, if there's one. The name goes last, as one argument with its
+# flag, so that nothing in it can become another argument. Windows
+# PowerShell, and PowerShell 7 in its Legacy argument passing, pass a
+# double quote in an argument to a program as it is, which the program
+# reads as quoting, and drops: it would read the name '"ab"' as ab, a
+# name enroll takes. So there each double quote gets a backslash, and
+# the backslashes before it are doubled, as a program reads them, so
+# that enroll sees the name it was given. PowerShell 7.3 and later quote
+# it themselves, in Standard and Windows passing, which they fall back to
+# without the preference.
+function Get-EnrollArguments([string]$Code, $Name) {
+	$arguments = @('enroll', $Code)
+	if ($null -ne $Name) {
+		$passing = Get-Variable -Name PSNativeCommandArgumentPassing -ValueOnly -ErrorAction SilentlyContinue
+		$v = $PSVersionTable.PSVersion
+		$before73 = $v.Major -lt 7 -or ($v.Major -eq 7 -and $v.Minor -lt 3)
+		if ($passing -eq 'Legacy' -or (-not $passing -and $before73)) {
+			$Name = $Name -replace '(\\*)"', '$1$1\"'
+		}
+		$arguments += "--name=$Name"
+	}
+	$arguments
+}
+
+function main([string]$Code, $Name) {
 	Set-StrictMode -Version 2.0
+	# An empty name, as from a variable that isn't set, would enroll under
+	# the host name, which enroll does for no name.
+	if ($null -ne $Name -and "$Name" -eq '') {
+		fail "-Name needs a name after it"
+	}
+	if ($null -ne $Name -and -not $Code) {
+		fail "-Name names the node the machine enrolls as, so it needs -Code and an enrollment code"
+	}
 	# Windows PowerShell 5.1's progress bar slows downloads to a crawl.
 	$ProgressPreference = 'SilentlyContinue'
 	if ($version -like '@*') {
@@ -236,7 +272,7 @@ function main([string]$Code) {
 		if (-not (Test-Path -LiteralPath $installed -PathType Leaf)) {
 			fail "silkpool install put no $installed there, so this machine isn't enrolled"
 		}
-		Invoke-Silkpool $installed @('enroll', $Code)
+		Invoke-Silkpool $installed (Get-EnrollArguments $Code $Name)
 		if ($LASTEXITCODE -ne 0) {
 			fail "silkpool enroll failed, exiting $LASTEXITCODE" $LASTEXITCODE
 		}
@@ -245,9 +281,9 @@ function main([string]$Code) {
 
 # run runs main, and returns its exit code, having written why it
 # failed, if it did, to standard error.
-function run([string]$Code) {
+function run([string]$Code, $Name) {
 	try {
-		$null = main $Code
+		$null = main $Code $Name
 		0
 	} catch {
 		$e = $_.Exception
@@ -259,7 +295,10 @@ function run([string]$Code) {
 # install.ps1's tests dot-source it with SILKPOOL_INSTALL_TEST set, and
 # call run themselves.
 if (-not $env:SILKPOOL_INSTALL_TEST) {
-	$status = run $Code
+	# -Name given an unset variable binds $null, which is no name to main:
+	# it's an empty name, which main refuses.
+	if ($PSBoundParameters.ContainsKey('Name') -and $null -eq $Name) { $Name = '' }
+	$status = run $Code $Name
 	if ($status -ne 0) {
 		# Run as a file, it exits with the code. Run from irm, as a script
 		# block in someone's PowerShell, exiting would close their window,

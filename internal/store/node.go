@@ -121,6 +121,15 @@ type Slot struct {
 	Degraded        bool    `json:"degraded,omitempty"`
 	Desktop         string  `json:"desktop,omitempty"`
 	Ended           Job     `json:"ended,omitzero"`
+	Wait            Wait    `json:"wait,omitzero"`
+}
+
+// Wait is a node.Wait's stored form: why the slot waits, the numbers of
+// the slots it waits on, and since when.
+type Wait struct {
+	For   string `json:"for,omitempty"`
+	On    []int  `json:"on,omitempty"`
+	Since string `json:"since,omitempty"`
 }
 
 // Runner is a node.Runner's stored form.
@@ -525,6 +534,9 @@ func FromReason(r node.Reason) (string, error) { return reasons.Code(r) }
 // ToReason returns the node.Reason whose stable code is s.
 func ToReason(s string) (node.Reason, error) { return reasons.Value(s) }
 
+// ToWaitReason returns the node.WaitReason whose stable code is s.
+func ToWaitReason(s string) (node.WaitReason, error) { return waitReasons.Value(s) }
+
 // FromEntry returns entry's stored form.
 func FromEntry(entry node.Entry) (Entry, error) {
 	var e encoder
@@ -623,6 +635,7 @@ func (e *encoder) slot(s node.Slot) Slot {
 		Degraded:        s.Degraded,
 		Desktop:         s.Desktop,
 		Ended:           e.job(s.Ended),
+		Wait:            Wait{For: code(e, waitReasons, s.Wait.For), On: s.Wait.On.Numbers(), Since: Stamp(s.Wait.Since)},
 	}
 }
 
@@ -831,6 +844,7 @@ func (d *decoder) slot(s Slot) node.Slot {
 		Degraded:        s.Degraded,
 		Desktop:         s.Desktop,
 		Ended:           d.job(s.Ended),
+		Wait:            node.Wait{For: value(d, waitReasons, s.Wait.For), On: node.SlotsOf(s.Wait.On...), Since: d.time(s.Wait.Since)},
 	}
 }
 

@@ -113,6 +113,42 @@ type Listing struct {
 	Name string
 }
 
+// JobFound reports the job GitHub shows in progress on a stale record's
+// runner, as FindJob asked: its run, and its ID.
+type JobFound struct {
+	Runner string
+	Run    node.Run
+	Job    int64
+}
+
+// JobNotFound reports that GitHub shows no job in progress on a stale
+// record's runner, as FindJob asked: none is, or only queued ones.
+type JobNotFound struct{ Runner string }
+
+// FindFailed reports that the Hub couldn't read the jobs in progress in
+// a stale record's target. Status is the failed call's, 429 for any
+// rate limit, or 0 with no answer.
+type FindFailed struct {
+	Runner string
+	Status int
+}
+
+// CancelAnswered reports the result of a CancelRun. Status is GitHub's
+// answer to the cancel: 202 when it accepted it, 409 when the run had
+// already completed, 403 when the App lacks Actions: write, 429 for any
+// rate limit, or 0 with no answer. Ended reports that the fresh read
+// before it found the job no longer in progress on the runner, so no
+// cancel was sent. Node and Run are the CancelRun's, so an accepted
+// cancel is written even if a comparison or a lost target dropped the
+// record while it was out.
+type CancelAnswered struct {
+	Runner string
+	Status int
+	Ended  bool
+	Node   string
+	Run    node.Run
+}
+
 // Tick tells the Hub that the clock reads now. The Hub applies one at
 // every WakeAt.
 type Tick struct{}
@@ -131,6 +167,10 @@ func (Deleted) event()         {}
 func (TargetLost) event()      {}
 func (Removing) event()        {}
 func (Listed) event()          {}
+func (JobFound) event()        {}
+func (JobNotFound) event()     {}
+func (FindFailed) event()      {}
+func (CancelAnswered) event()  {}
 func (Tick) event()            {}
 
 // An Effect is something Apply asks of the Hub, beyond saving the
@@ -193,6 +233,36 @@ type StopLostRunners struct {
 	Runners []string
 }
 
+// FindJob asks the Hub to find the job GitHub shows in progress on
+// runner ID in Target, whose node no longer hosts it, and to apply
+// JobFound, JobNotFound or FindFailed. The job's runner ID must be ID:
+// its name isn't enough, and a queued job is never one.
+type FindJob struct {
+	Runner string
+	ID     int64
+	Target string
+}
+
+// CancelRun asks the Hub to read job Job afresh, and if GitHub still
+// shows it in progress on runner ID, to cancel its run with a plain
+// cancel, then to apply CancelAnswered, with Node and Run.
+type CancelRun struct {
+	Node   string
+	Runner string
+	ID     int64
+	Target string
+	Run    node.Run
+	Job    int64
+}
+
+// RunCancelled asks the Hub to write in its history, about Node, that
+// it cancelled Run, whose job was stranded on Runner (ADR 0024).
+type RunCancelled struct {
+	Node   string
+	Runner string
+	Run    node.Run
+}
+
 // WakeAt asks the Hub to apply a Tick at At. It comes last, whenever a
 // retry is due later, and replaces any earlier WakeAt.
 type WakeAt struct{ At time.Time }
@@ -203,4 +273,7 @@ func (GrantFailed) effect()       {}
 func (DeleteRunner) effect()      {}
 func (Retired) effect()           {}
 func (StopLostRunners) effect()   {}
+func (FindJob) effect()           {}
+func (CancelRun) effect()         {}
+func (RunCancelled) effect()      {}
 func (WakeAt) effect()            {}

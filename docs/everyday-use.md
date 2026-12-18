@@ -52,6 +52,8 @@ To pause until you resume it while auto-resume is on, use **Pause indefinitely**
 silkpool pause --indefinitely
 ```
 
+A pause followed by a resume is also the way to reset a slot that looks stuck: see "When a slot waits, or gets stuck" in the install page for [Linux](install-node-linux.md#when-a-slot-waits-or-gets-stuck), [macOS](install-node-macos.md#when-a-slot-waits-or-gets-stuck) or [Windows](install-node-windows.md#when-a-slot-waits-or-gets-stuck).
+
 While a node is Paused, the tray and the dashboard still offer **Pause indefinitely**, to keep it paused past its resume time. While it's Paused indefinitely with auto-resume on, they offer **Resume at** and the next resume time, followed by **instead**, as in **Resume at tomorrow 7:30 AM instead**: that turns it back into a pause that ends at the resume time. `silkpool pause` does the same.
 
 ## Resume
@@ -146,6 +148,8 @@ Each slot uses the machine's memory and CPU. On Windows and Linux, a **budget** 
 
 **Emergency stop** cancels the node's running jobs at once, and leaves it Paused indefinitely until you resume it. Use it when a job mustn't finish: pausing would let it run to the end. GitHub marks each cancelled job failed, so check them there, and re-run any you still need.
 
+Rarely, a job's worker ends without reporting anything to GitHub, which would leave the job running there until GitHub's own timeout. The Hub watches for that: about 2 minutes after the stop, it cancels the job's whole workflow run, so the job shows `cancelled`, not `failed`, along with any other job of that run still going, on any runner. The node's history says so: "Silkpool cancelled run 123 in acme/app: its job was still running on GitHub 2 min after build-pc-1-ab12 had gone from build-pc, with no result reported". The Hub does the same for a job whose runner died some other way, such as a crash or a reboot, while the node stays connected.
+
 It asks first, naming the jobs it cancels:
 
 - **In the tray and on the dashboard,** **Stop now…** shows in red while jobs are running. Its confirmation says, for one job, "Stop now cancels build-windows. GitHub marks it failed, and build-pc stays paused until you resume it." **Stop and cancel** goes ahead, and **Keep running** leaves the jobs alone.
@@ -182,6 +186,43 @@ A node runs only authorized GitHub users' jobs: a job runs only if the user it's
 A node whose Hub sends it no list takes no jobs, and shows Degraded with "Agent and Hub versions don't match", saying the Hub sent no list. So does a node whose Silkpool is older than its Hub's, saying to upgrade it. Upgrade whichever is older.
 
 The check is of who started a job, not of what it runs: a compromised dependency in a listed user's own code still runs as theirs.
+
+## Move it to another Hub
+
+A node belongs to one Hub. To move it to another, remove it from its Hub, then enroll it in the new one with a code from the new Hub's **Add node** page, or from `sudo silkpool-hub code new` on its machine. Silkpool stays installed. On Linux and macOS:
+
+```sh
+sudo silkpool remove
+sudo silkpool enroll <code>
+```
+
+On Windows, in a PowerShell run as administrator:
+
+```powershell
+silkpool remove
+silkpool enroll <code>
+```
+
+`remove` waits for running jobs to finish, and asks before it acts. If the old Hub is gone, use `remove --force`, which cancels running jobs, then remove the node in that Hub too if you can, as each install page's **Uninstall it** says: until then, that Hub keeps the node, and its name. The machine enrolls under its host name, whatever name the old Hub gave it: end `enroll` with `--name <name>` to give it another. The old Hub frees the node's name once it has removed it. Moving it back is the same two steps, with a code from the old Hub.
+
+A new enrollment is a new node. The old Hub keeps its record of the removed node, but nothing it held for the node comes to the new Hub, or back to the old one:
+
+- **its target and its slots' own targets:** the node gets the new Hub's default target, or none if that Hub has no target when it enrolls. Give it its targets again, on its page there or with `sudo silkpool-hub node set-target`, as the install pages say.
+- **its own labels,** added with `sudo silkpool-hub node label add`: add them again.
+
+Its runners carry the new Hub's pool label, which `sudo silkpool-hub pool-label` shows, and run only the jobs of the new Hub's [authorized users](install-hub-linux.md#authorized-users). A workflow whose `runs-on` names the old Hub's pool label needs the new one, if they differ.
+
+The removal also wipes the node's own settings, so it comes back with a new node's:
+
+- **Paused indefinitely:** resume it once it has a target.
+- **a slot limit of 1.**
+- **auto-resume off,** at 8:00 AM every day, in the machine's own time zone, as [Auto-resume](#auto-resume) says, whatever zone it had.
+- **no budget,** on Windows and Linux.
+- **the cache off,** its folder deleted with everything in it, and, on Linux, containers off.
+- **desktop jobs off,** on a Mac, which only the Mac itself can turn on again.
+- **no notices.**
+
+The removal deletes the runner application's installs too, so the node downloads it again once the new Hub tells it which version. Set what you need again, as the sections above and the install pages say, before you resume it.
 
 ## Every command
 

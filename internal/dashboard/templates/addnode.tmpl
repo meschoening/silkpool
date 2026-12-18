@@ -20,7 +20,7 @@
 {{- else}}
 <div class="cmd"><p>{{$.Install.Where}}, install Silkpool and enroll with this code:</p>{{template "copy" $.Install.Command}}</div>
 <div class="cmd"><p>Silkpool installed already? {{$.Enroll.Where}}:</p>{{template "copy" $.Enroll.Command}}</div>
-<p class="meta">It joins under its hostname. Add <code>--name</code> to choose another. It joins paused, so nothing runs until you resume it.</p>
+<p class="meta">It joins under its hostname. To choose another name, {{if eq $.OS "windows"}}end the first command with <code>-Name &lt;name&gt;</code>, or the second with <code>--name &lt;name&gt;</code>{{else}}end either command with <code>--name &lt;name&gt;</code>{{end}}. It joins paused, so nothing runs until you resume it.</p>
 {{- end}}
 <p class="pending wait">{{template "glyph-key" (glyph "starting" 14)}}<span class="dim">Waiting for a machine to use this code…</span></p>
 {{- else if eq .State "used"}}

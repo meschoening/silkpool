@@ -2,6 +2,12 @@
 
 The Hub is the service your nodes connect to. It holds your pool's settings and its GitHub connections, shows each node's state, relays your commands, and gets each runner its registration from GitHub. You run one Hub, on a Linux machine that every node can reach over HTTPS. That machine can be a node too.
 
+## Before you start
+
+- **The machine:** a Hub has run on 2 vCPUs and 2 GB of RAM. That's a size known to work, not a measured minimum. Its disk holds the Hub's state folder, whose database grows with its history, 90 days of it by default. Its clock must be within a minute of GitHub's, which setup checks.
+- **The network:** the Hub connects out over HTTPS to `api.github.com` and `github.com`, and installing or upgrading it downloads its release from `github.com` and `release-assets.githubusercontent.com`. Your nodes and your browser connect in, to the Hub's URL, on port 443 unless the URL names another, so open that port to them through any firewall. Behind a proxy, they reach the proxy's port instead.
+- **GitHub:** your personal account, or an organization you're an owner of, since creating the organization's App and installing it take an owner. Setup's last step picks the Hub's first target. For a personal account, that's a private repository, so have it on GitHub before you start. For an organization, it's one of its runner groups, such as its Default group, and the group must not allow public repositories: Silkpool never serves public repositories.
+
 ## Install it
 
 In a terminal on the Hub's machine, run the install command of the release you want, with `--hub`:
@@ -9,6 +15,8 @@ In a terminal on the Hub's machine, run the install command of the release you w
 ```sh
 curl -fsSL https://github.com/meschoening/silkpool/releases/download/v<version>/install.sh | sudo sh -s -- --hub
 ```
+
+`<version>` is the release's version. For a new Hub, take the latest release: the one the [releases page](https://github.com/meschoening/silkpool/releases) marks **Latest**, titled `Silkpool <version>`.
 
 `install.sh` picks the `silkpool-hub` package for the machine, downloads it from that release, checks it against the release's `SHA256SUMS`, and installs it with apt-get, dnf or yum. You can also download the package and install it yourself.
 
@@ -36,9 +44,19 @@ Every `silkpool-hub` command runs as root, with `sudo`.
 sudo silkpool-hub init --url https://hub.example.com
 ```
 
-It prints a setup link. Open it in your browser to finish setting the Hub up, which connects it to GitHub. The link works until you sign in, or for 24 hours. For a fresh one, run `sudo silkpool-hub setup-code`.
+A Hub without a name can use its IP address, such as `--url https://192.168.1.20`, and its self-signed certificate is then made for that address. Either way, give the exact address nodes and browsers reach the Hub at: enrollment codes send nodes to it, and GitHub sends your browser back to it when you sign in. To change it later, use [`set-url`](#its-url-and-its-key).
+
+`init` prints a setup link. Open it in your browser to finish setting the Hub up, which connects it to GitHub. The link works until you sign in, or for 24 hours, and `init` and `setup-code` print when it expires in the Hub machine's time zone, which they name, such as "until tomorrow 6:06 AM UTC". For a fresh one, run `sudo silkpool-hub setup-code`.
+
+**On a Mac,** from macOS 15, a browser such as Chrome needs Local Network access to reach a Hub on your local network. Without it, the setup link and the dashboard don't open, and Chrome says `ERR_ADDRESS_UNREACHABLE`, even though `curl` reaches the Hub. Turn the browser on in System Settings ▸ Privacy & Security ▸ Local Network, then quit it and open it again.
+
+GitHub's form names the Hub's App `Silkpool <organization>` for an organization. For a personal account, it's `Silkpool` and the Hub's host name up to its first dot, or its IP address: `Silkpool hub` for `https://hub.example.com`. You can change the name on that form before you create the App. The App asks for Administration: write on your repositories (an organization's asks for Self-hosted runners: write instead), to register and remove runners; Actions: write, to read the jobs waiting for your pool and to cancel a run whose job GitHub still shows running after its runner is gone ([Emergency stop](everyday-use.md#emergency-stop) says when); and Metadata: read. Only the cancel uses Actions: write. Every other request asks for Actions: read. Renaming the App later on GitHub doesn't affect the connection, since the Hub works with the App through its ID and key, but the Hub's links to the App's pages on GitHub, such as those on the dashboard's Settings page, keep the address the App had when GitHub created it.
+
+If GitHub says "we didn't find a manifest for your app" after you press **Create on GitHub**, typically once it has asked you to confirm access with a passkey or your password, go back to the Hub's setup page, which keeps your place, and press **Create on GitHub** again. [Adding another GitHub connection](#another-github-connection) sends the same form to GitHub, so if it says the same there, go back to Settings and add the connection again.
 
 Setup's last step adds the Hub's first **target**: the repository, or the organization's runner group, where its nodes' runners register. It becomes the Hub's default target, which each node that enrolls after that starts with, so finish setup before you enroll them. A node that enrolled before has no target, and can't resume until you choose one for it.
+
+**Organization targets:** an organization connection's targets are its runner groups, never one of its repositories. A group's runners take jobs from the repositories the group serves on GitHub, as its **Repository access** sets it, whichever repositories you install the App on. The installation decides only whose jobs the Hub reads for [Jobs waiting for the pool](#jobs-waiting-for-the-pool): the private repositories that both the installation includes and the group serves. So install the App on all repositories, or at least on every one whose waiting jobs you want to see. To keep the runners to one repository, limit the group on GitHub: in the organization's **Settings**, choose **Actions**, then **Runner groups** and the group, and set **Repository access** to **Selected repositories**, with only that one.
 
 The Hub serves your nodes and its dashboard on one listener, in one of three ways.
 
@@ -51,6 +69,13 @@ sudo silkpool-hub init --url https://hub.example.com
 `init` makes a key and a certificate for the URL's host in `/var/lib/silkpool-hub`, and the Hub serves them on port 443, or on the URL's port if it names one. Enrollment codes carry the Hub's key, so nodes check the Hub against it.
 
 Your browser warns about this certificate. That's expected with a self-signed certificate, and it doesn't affect nodes, which check the Hub by its key alone. `init` prints the certificate's SHA-256 fingerprint: when your browser warns, open the certificate it shows, and go on only if its SHA-256 fingerprint is the one `init` printed.
+
+- **In Chrome,** select **Not secure** in the address bar, then **Certificate details**, or in older versions **Certificate is not valid**. The fingerprint is the **Certificate** line under **SHA-256 Fingerprints**, not the **Public key** line.
+- **In Safari,** select **Show Details** on the warning, then **view the certificate**, and open **Details**. The fingerprint is **SHA-256** under **Fingerprints**.
+
+They show the same value in another form: `init` prints uppercase pairs between colons, Chrome lowercase letters with no colons, over two lines, and Safari uppercase pairs between spaces. Compare the letters and digits, and ignore their case, the colons and the spaces.
+
+If you've lost what `init` printed, `sudo silkpool-hub status` prints the fingerprint again, on its `Certificate` line, in `init`'s form.
 
 To stop the warnings, give the Hub a certificate your browsers already trust, as certificate files or behind a proxy, in one of the next two ways. On a Mac, trusting the self-signed certificate in Keychain Access doesn't stop the warning in Safari, or in anything else that checks certificates through macOS: the certificate is valid for 10 years, and macOS refuses a TLS server certificate valid for more than 825 days, even one you trust.
 
@@ -74,6 +99,56 @@ The Hub listens on plain HTTP on `127.0.0.1:8780`, and your proxy, such as Caddy
 
 The Hub can listen on port 443 without running as root: its service holds only the capability to bind low ports. Don't `setcap` the binary as well, which would take that capability away.
 
+### Operators
+
+The GitHub account you sign in with during setup becomes the Hub's **operator**, the one person who can sign in to its dashboard. The Hub records that account by its GitHub user ID, so renaming it doesn't lock you out. Anyone else who signs in is refused, and Activity names them. A Hub has one operator: you can't add a second one, or share the dashboard.
+
+Whether it can change hands depends on the account setup connected, since everyone signs in through the App of the Hub's first GitHub connection. GitHub lets only an organization's members sign in through its private App, and only the owner through one a personal account owns.
+
+- **Set up for an organization,** the Hub can be handed to another of its members, such as when you lose your account. On the Hub's machine, run `sudo silkpool-hub setup-code --reassign`. It prints a link. Open it in a browser that isn't signed in to the dashboard, such as a private window, and sign in to GitHub as the new account. It becomes the operator, and the old account is signed out and can't sign in again. Until someone signs in through it, the old account stays the operator. The link works for 24 hours, and replaces any setup link before it.
+- **Set up for your personal account,** the Hub's operator can't change. For someone else to run the pool, they set up a Hub of their own, and each node is enrolled in it again.
+
+The operator is who uses the dashboard. Whose jobs run is a separate list, each connection's [authorized users](#authorized-users): adding someone to it doesn't let them sign in, and handing the Hub to a new operator doesn't change it.
+
+## Run a job on the pool
+
+Every ordinary runner in the pool carries these labels, and no others:
+
+- the **pool label**, `silkpool` unless you rename it;
+- its operating system: `linux`, `macos` or `windows`;
+- its architecture: `x64` or `arm64`;
+- the node's own labels, if you've given it any.
+
+A workflow chooses the pool's runners by naming the pool label in `runs-on`, with the operating system and architecture the job needs:
+
+```yaml
+jobs:
+  linux:
+    runs-on: [silkpool, linux, x64]
+  macos:
+    runs-on: [silkpool, macos, arm64]
+  windows:
+    runs-on: [silkpool, windows, x64]
+```
+
+GitHub gives a job to a runner that carries every label in its `runs-on`, so leave a label out to accept any value of it: `[silkpool, linux]` runs on a Linux node of either architecture. A Linux node is `x64` or `arm64`, a Mac is always `arm64`, and a Windows node is `x64`, or `arm64` on Windows on ARM64.
+
+Don't add `self-hosted`. Silkpool's runners don't carry it unless you give it to a node as one of its own labels, so a job that asks for it, such as `runs-on: [self-hosted, silkpool, linux]`, runs only on such a node, and with none waits until GitHub cancels it. Keeping it off a node's own labels is also what keeps jobs meant for your other self-hosted runners off that node.
+
+`sudo silkpool-hub target list`, and the dashboard's **Targets** page, show each target's `runs-on` lines. A node's own page shows the line its jobs use, with its own labels, ready to copy.
+
+**A node's own labels** pick out particular machines, such as one with a GPU:
+
+```sh
+sudo silkpool-hub node label add gpu-box cuda
+```
+
+A job with `runs-on: [silkpool, linux, x64, cuda]` then runs only on Linux x64 nodes with the label `cuda`. `node label remove` takes a label off, and a node's page on the dashboard adds and removes them too. A label can't be an operating system or architecture word, the pool label or the desktop label. The node's idle runners are retired and minted again with the new labels, and busy ones finish their jobs first. `self-hosted` is allowed as a node's own label: with it, generic self-hosted jobs can reach that node too.
+
+**The pool label** is `silkpool` until you rename it with `sudo silkpool-hub pool-label <label>`, or **Rename** under Pool label on the dashboard's Targets page. `sudo silkpool-hub pool-label` shows it. A rename retires every node's idle runners and mints them again with the new label, so change your workflows' `runs-on` to match.
+
+**Desktop jobs** are the one exception. A Mac's desktop slot carries the desktop label, the pool label with `-desktop` after it, in place of the pool label, and none of the node's own labels, so a desktop job asks for it with `runs-on: [silkpool-desktop, macos, arm64]`. See [Desktop jobs](install-node-macos.md#desktop-jobs).
+
 ## Its URL and its key
 
 - **To change the Hub's URL,** run `sudo silkpool-hub set-url <url>`. It prints the nodes to re-point, and on each of them, an administrator runs `sudo silkpool set-hub-url <url>`, or on Windows `silkpool set-hub-url <url>` in a PowerShell run as administrator. The Hub never moves its nodes itself.
@@ -89,7 +164,7 @@ The Hub keeps 90 days of history by default. The dashboard's **Activity** page l
 
 ## Another GitHub connection
 
-Each GitHub connection is a private GitHub App, which can be installed only on the account that owns it. So to serve both your personal repositories and an organization's runner group, or two organizations, the Hub needs a connection for each. On the dashboard's Settings page, choose **Add a GitHub connection…**, then your personal account or the organization. GitHub creates the new App from the Hub's form, as in setup, and the Hub lists it until you install it with **Install on GitHub**. Then add its target. You keep signing in through the App setup made. A Hub holds one personal connection, and one connection per organization.
+Each GitHub connection is a private GitHub App, which can be installed only on the account that owns it. So to serve both your personal repositories and an organization's runner group, or two organizations, the Hub needs a connection for each. On the dashboard's Settings page, choose **Add a GitHub connection…**, then your personal account or the organization. GitHub creates the new App from the Hub's form, with the name [setup describes](#set-it-up), which you can change on that form too, and the Hub lists it until you install it with **Install on GitHub**. Then add its target. You keep signing in through the App setup made. A Hub holds one personal connection, and one connection per organization.
 
 ## Authorized users
 
@@ -111,7 +186,7 @@ Upgrade the Hub before its nodes. A node takes no jobs while its Hub sends it no
 
 ## Jobs waiting for the pool
 
-A job that names the pool label in `runs-on` waits on GitHub until a runner with every label it asks for takes it. The Hub reads those jobs from each of its targets, so you can see what's waiting and wake a node for it, such as a machine that sleeps or a VM you start on demand:
+A job that names the pool label in `runs-on` ([Run a job on the pool](#run-a-job-on-the-pool)) waits on GitHub until a runner with every label it asks for takes it. The Hub reads those jobs from each of its targets, so you can see what's waiting and wake a node for it, such as a machine that sleeps or a VM you start on demand:
 
 ```sh
 sudo silkpool-hub jobs
@@ -120,7 +195,7 @@ sudo silkpool-hub jobs
 ```text
 acme/app · CI · build-windows
   Runs on    [silkpool, windows, x64]
-  Queued     6:01 PM, 3 min ago
+  Queued     6:01 PM UTC, 3 min ago
   Nodes      win-vm · Paused indefinitely · Last known: Drained · not connected
   On GitHub  https://github.com/acme/app/actions/runs/12/job/13
 ```
@@ -177,6 +252,8 @@ Then run the install command of the newer release, with `--hub`:
 ```sh
 curl -fsSL https://github.com/meschoening/silkpool/releases/download/v<newer version>/install.sh | sudo sh -s -- --hub
 ```
+
+`<newer version>` is the version you upgrade to, from the [releases page](https://github.com/meschoening/silkpool/releases). `sudo silkpool-hub version` prints the version running now, on its `Hub` line.
 
 The package restarts the running Hub, and nodes reconnect by themselves. It refuses to install an older version over a newer one.
 

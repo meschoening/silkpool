@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -42,6 +43,9 @@ func runStatus(ctx context.Context, s *session, args []string) int {
 		accepts[i] = fmt.Sprint(v)
 	}
 	s.line("Hub", fmt.Sprintf("%s · %s, listening on %s", st.URL, wording.Listener(st.Listener.Mode), st.Listener.Address))
+	if st.Fingerprint != "" {
+		s.line("Certificate", "SHA-256 fingerprint "+st.Fingerprint)
+	}
 	s.line("Version", fmt.Sprintf("%s · protocol %d · accepts agents at protocol %s", st.Version, st.Protocol, strings.Join(accepts, " or ")))
 	operator := "Nobody has signed in yet."
 	if st.Operator != 0 {
@@ -100,19 +104,36 @@ func runCodeNew(ctx context.Context, s *session, args []string) int {
 	if _, code, ok := s.parse(fs, args, 0, 0); !ok {
 		return code
 	}
-	var c struct {
-		hubops.Code
-		Text string `json:"text"`
-	}
-	if code := s.ask(ctx, hubsocket.Request{Op: "code.new"}, &c); code != ExitOK || s.json {
-		return code
-	}
-	s.out("Enrollment code %s · single use · expires %s", c.ID, s.clock().When(c.Expires))
-	s.out("")
 	installers := s.env.Installers
 	if installers == nil {
 		installers = wording.Shipped
 	}
+	var c struct {
+		hubops.Code
+		Text string `json:"text"`
+	}
+	// The Hub answers only a CLI of its own version, so the CLI's version
+	// is the Hub's, which Add node's commands carry too.
+	installs := func() []installCommand { return installCommands(installers, s.env.Version, c.Text) }
+	show := func() any {
+		return struct {
+			hubops.Code
+			Text    string           `json:"text"`
+			Install []installCommand `json:"install"`
+		}{c.Code, c.Text, installs()}
+	}
+	if code := s.askShowing(ctx, hubsocket.Request{Op: "code.new"}, &c, show); code != ExitOK || s.json {
+		return code
+	}
+	s.out("Enrollment code %s · single use · expires %s", c.ID, s.clock().When(c.Expires))
+	s.out("")
+	s.out("Install Silkpool and enroll with this code:")
+	for _, cmd := range installs() {
+		s.out("On %s, %s:", cmd.name, lowerFirst(cmd.Where))
+		s.out("  %s", cmd.Command)
+	}
+	s.out("")
+	s.out("Silkpool installed already? Enroll with:")
 	for _, cmd := range installers.EnrollCommands(c.Text) {
 		s.out("On %s, %s:", cmd.OSes, cmd.Where)
 		s.out("  %s", cmd.Command)
@@ -123,6 +144,37 @@ func runCodeNew(ctx context.Context, s *session, args []string) int {
 	s.out("")
 	s.out("%s", wording.EnrollNote)
 	return ExitOK
+}
+
+// An installCommand is the one command that installs Silkpool on a
+// machine of an OS and enrolls it, as Add node shows it on that OS's tab.
+type installCommand struct {
+	// OS is the OS's runner label, and name its name.
+	OS      string `json:"os"`
+	name    string
+	Where   string `json:"where"`
+	Command string `json:"command"`
+}
+
+// installCommands are the install commands, for version and code, for
+// each OS installers has installers for, by runner label in order.
+func installCommands(installers wording.Installers, version, code string) []installCommand {
+	var cmds []installCommand
+	for _, os := range slices.Sorted(slices.Values(installers)) {
+		if c, ok := installers.Install(os, version, code); ok {
+			cmds = append(cmds, installCommand{OS: os, name: c.OSes, Where: c.Where, Command: c.Command})
+		}
+	}
+	return cmds
+}
+
+// lowerFirst is where with its first letter lower case, to follow "On
+// Linux, ".
+func lowerFirst(where string) string {
+	if where == "" {
+		return where
+	}
+	return strings.ToLower(where[:1]) + where[1:]
 }
 
 func runCodeList(ctx context.Context, s *session, args []string) int {

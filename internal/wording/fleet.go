@@ -54,6 +54,7 @@ func (v View) For() string {
 	case node.Starting:
 		for _, s := range n.Slots {
 			earliest(s.RunnerlessSince)
+			earliest(s.Wait.Since)
 		}
 	}
 	if since.IsZero() {
@@ -87,6 +88,9 @@ func (v View) Doing() Doing {
 	if st == node.Degraded {
 		title, _ := Reason(n.DegradedSlots()[0].Failure)
 		return Doing{Line: title, Amber: true}
+	}
+	if w := v.Waits(); w != "" && n.Availability.Intent == availability.OnDuty {
+		return Doing{Jobs: v.RunningJobs(), Line: strings.TrimSuffix(w, ".") + " · waiting " + Duration(v.Clock.Now.Sub(v.waitedSince()))}
 	}
 	if jobs := v.RunningJobs(); len(jobs) > 0 {
 		d := Doing{Jobs: jobs}

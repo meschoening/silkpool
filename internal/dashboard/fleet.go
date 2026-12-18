@@ -80,20 +80,13 @@ func (d *Dashboard) clock(z *time.Location) wording.Clock {
 	return c
 }
 
-// hubClock is the clock the Hub's own times print in: its own zone.
+// hubClock is the clock the Hub's own times print in, history's among
+// them: its own zone, which every time names, "5:17 AM UTC", since the
+// browser reading it is seldom at the Hub, and its nodes and their trays
+// may be in another zone.
 func (d *Dashboard) hubClock() wording.Clock {
 	now := d.now()
-	return wording.Clock{Now: now, Zone: now.Location(), Own: now.Location().String()}
-}
-
-// historyClock is the clock history prints in: the Hub's own zone,
-// which every time names, "5:17 AM UTC", since the browser reading it
-// is seldom at the Hub, and its nodes and their trays may be in another
-// zone.
-func (d *Dashboard) historyClock() wording.Clock {
-	c := d.hubClock()
-	c.Own = ""
-	return c
+	return wording.HubClock(now, now.Location())
 }
 
 // joined is a node as it joins, which the dashboard shows of a node
@@ -120,10 +113,14 @@ func (d *Dashboard) shown(det hubops.Detail, locked bool) ui.Node {
 	if !det.Connected {
 		since = det.Seen
 	}
-	return ui.Node{
+	n := ui.Node{
 		View:      wording.View{Node: m, Name: det.Name, Clock: d.clock(m.Availability.AutoResume.Zone), HubSince: since, Smooth: true},
-		LastKnown: !det.Connected, Since: det.Seen, Post: nodePath(det.Name), Locked: locked,
+		LastKnown: !det.Connected, Post: nodePath(det.Name), Locked: locked,
 	}
+	if !det.Connected && !det.Seen.IsZero() {
+		n.Lost = d.hubClock().NotConnected(det.Seen)
+	}
+	return n
 }
 
 // age is how long the node has shown its state, or, while it isn't
@@ -139,7 +136,7 @@ func age(n ui.Node, det hubops.Detail) string {
 }
 
 // hubNotices are the Hub's own notices about the node, in words.
-func hubNotices(n ui.Node, det hubops.Detail) []wording.NoticeText {
+func (d *Dashboard) hubNotices(det hubops.Detail) []wording.NoticeText {
 	var out []wording.NoticeText
 	for _, x := range det.Notices {
 		switch x.Kind {
@@ -148,7 +145,7 @@ func hubNotices(n ui.Node, det hubops.Detail) []wording.NoticeText {
 		case pool.NoticeNoTarget:
 			out = append(out, wording.NoTarget(det.Name))
 		case pool.NoticeVersionRefused:
-			out = append(out, wording.VersionRefused(n.Clock, x.Since, x.Detail))
+			out = append(out, wording.VersionRefused(d.hubClock(), x.Since, x.Detail))
 		}
 	}
 	return out
@@ -554,7 +551,7 @@ func (d *Dashboard) nodePage(f hubops.Fleet, det hubops.Detail, hist hubops.Acti
 	p := nodePage{
 		page: page{Title: det.Name, Tab: "nodes", Live: nodeParts},
 		Node: n, Platform: det.Machine(), Age: age(n, det), Removing: det.Removing,
-		HubNotices: hubNotices(n, det), Limit: limit, Revision: m.Availability.Revision, Budget: budgetOf(det, n), Cache: cacheOf(det, n), Desktop: desktopOf(det, n), Verbs: n.Verbs(),
+		HubNotices: d.hubNotices(det), Limit: limit, Revision: m.Availability.Revision, Budget: budgetOf(det, n), Cache: cacheOf(det, n), Desktop: desktopOf(det, n), Verbs: n.Verbs(),
 		Status: status, Pending: pending, Sending: det.Command != nil && det.Command.State == hubops.CommandSending,
 		Jobs:        len(n.RunningJobs()) > 0,
 		StopConfirm: n.StopConfirm(), RemoveConfirm: wording.HubRemoveConfirm(det.Name, det.Connected, n.RunningJobs()),

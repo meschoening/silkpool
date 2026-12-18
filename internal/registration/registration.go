@@ -17,6 +17,8 @@ package registration
 import (
 	"fmt"
 	"time"
+
+	"github.com/meschoening/silkpool/internal/node"
 )
 
 // Records are the Hub's records of the runners it minted, plus what
@@ -79,6 +81,77 @@ type Record struct {
 	// to try again, or zero if no retry is due.
 	Attempts int
 	RetryAt  time.Time
+
+	// The backstop for a stranded job (ADR 0024). GoneAt is when its
+	// node's own report first showed it gone, on the node's connection
+	// now, or zero. Only a report sets it: one that no longer lists the
+	// runner as hosted, though an earlier one did (Hosted), with its slot
+	// no longer resetting, while the record is stale. A report
+	// that lists it again, and the node's disconnecting, clear it, so the
+	// Hub never cancels on a time it restored from its store alone.
+	GoneAt time.Time
+	// Hosted reports that a report of its node has listed it as hosted.
+	// A report that doesn't list a runner the node never hosted, as one
+	// sent before its grant arrived, shows nothing gone.
+	Hosted bool
+	// Refused reports that GitHub refused its latest DELETE (422): it
+	// counts the runner busy.
+	Refused bool
+	// Stranding is how far the Hub is with its stranded job: Run is the
+	// job's run and Job its ID, once found. No DELETE is sent while the
+	// cancel is out, so a 204 can't drop the record before the Hub knows
+	// whether it cancelled the run.
+	Stranding Stranding
+	Run       node.Run
+	Job       int64
+	// Checks counts the failed lookups and cancels of the job, and
+	// CheckAt is when to try again, or zero if no retry is due.
+	Checks  int
+	CheckAt time.Time
+}
+
+// StrandedAfter is how long a stale record's runner must have been gone,
+// by its node's own report, before the Hub cancels the run of a job
+// GitHub still shows in progress on it (ADR 0024).
+const StrandedAfter = 2 * time.Minute
+
+// A Stranding is how far the Hub is with a stranded job: a job GitHub
+// still shows in progress on a runner its node no longer hosts (ADR
+// 0024).
+type Stranding int
+
+const (
+	// NotStranded is nothing under way: the Hub looks for the job once
+	// every condition of the evidence rule holds.
+	NotStranded Stranding = iota
+	// Finding has asked GitHub for the job in progress on the runner.
+	Finding
+	// Found has the job, and cancels its run once no DELETE is out, if
+	// the evidence rule still holds.
+	Found
+	// Cancelling has asked GitHub to cancel the job's run, after a fresh
+	// read of the job.
+	Cancelling
+	// Settled is done: the Hub cancelled the run, GitHub had already
+	// completed it, or it refused the Hub the cancel. The Hub never
+	// cancels for the record again.
+	Settled
+)
+
+func (s Stranding) String() string {
+	switch s {
+	case NotStranded:
+		return "not stranded"
+	case Finding:
+		return "finding"
+	case Found:
+		return "found"
+	case Cancelling:
+		return "cancelling"
+	case Settled:
+		return "settled"
+	}
+	return fmt.Sprintf("Stranding(%d)", int(s))
 }
 
 // A Phase is how far the Hub is with a runner.

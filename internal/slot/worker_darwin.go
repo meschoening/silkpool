@@ -20,6 +20,9 @@ var errNoProcess = errors.New("the process is gone, or its program can't be read
 // procArgs reads kern.procargs2 for a process, or is replaced by a test.
 var procArgs = func(pid int) ([]byte, error) { return unix.SysctlRaw("kern.procargs2", pid) }
 
+// procInfo reads kern.proc.pid for a process, or is replaced by a test.
+var procInfo = func(pid int) (*unix.KinfoProc, error) { return unix.SysctlKinfoProc("kern.proc.pid", pid) }
+
 // WorkerUp reports whether runner's worker is up in slot n: whether a
 // process of the slot's launchd job runs slot n's runner root's
 // WorkerProgram, from "Decide what Emergency stop does in a job's first
@@ -114,7 +117,10 @@ func listChildren() (map[int][]int, error) {
 // errNoProcess for a process that has ended, or is ending. The kernel
 // answers EINVAL both for that and for a process it won't show the
 // caller, such as another account's to anyone but root, so a process it
-// still lists, not a zombie, is refused, not gone. It answers EIO when
+// still lists, neither a zombie nor exiting, is refused, not gone. A
+// process SIGKILL has reached is listed, running, until it's a zombie,
+// with its arguments already gone, but marked exiting from the first
+// (#446), and an exit can't be undone. It answers EIO when
 // it can't copy a process's arguments, as during its exec or its exit,
 // when the macos lane met it as the listener started a job's worker:
 // errNoProcess too, so the next look tries again. Nothing promises a
@@ -146,18 +152,22 @@ func programOf(pid int) (string, error) {
 // (SZOMB in sys/proc.h).
 const zombie = 5
 
-// listed reports whether the kernel lists process pid, and it isn't a
-// zombie (kern.proc.pid, which gives no record for a process that's
-// gone).
+// exiting is the flag of a process that has begun to exit (P_WEXIT in
+// sys/proc.h).
+const exiting = 0x00002000
+
+// listed reports whether the kernel lists process pid, and it's neither
+// a zombie nor exiting (kern.proc.pid, which gives no record for a
+// process that's gone).
 func listed(pid int) (bool, error) {
-	p, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	p, err := procInfo(pid)
 	switch {
 	case errors.Is(err, unix.EIO):
 		return false, nil
 	case err != nil:
 		return false, err
 	}
-	return int(p.Proc.P_pid) == pid && p.Proc.P_stat != zombie, nil
+	return int(p.Proc.P_pid) == pid && p.Proc.P_stat != zombie && p.Proc.P_flag&exiting == 0, nil
 }
 
 // parseProcArgs reads the program's path from what kern.procargs2 gives:

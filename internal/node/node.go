@@ -56,6 +56,10 @@ const (
 	// doubles from FirstRetry up to MaxRetry.
 	FirstRetry = 5 * time.Second
 	MaxRetry   = 5 * time.Minute
+	// PrepareWithin is how long a slot's preparation may spend working,
+	// outside a wait for every slot to be idle (Wait), before the agent
+	// stops it and fails it with PreparationStuck (#492).
+	PrepareWithin = 15 * time.Minute
 )
 
 // A Node is one node as its agent sees it. The agent owns and persists
@@ -79,6 +83,11 @@ type Node struct {
 	// console, or empty for nobody: the desktop slot is wanted only
 	// while it's the account desktop jobs run as.
 	Console string
+	// NoFullDiskAccess reports that the agent last said it hasn't Full
+	// Disk Access, on a Mac (FullDiskAccess). It's false elsewhere, and
+	// while the agent can't tell. It isn't stored: every Started brings
+	// it, and the Hub has the notice it raises.
+	NoFullDiskAccess bool
 	// Slots are in order, numbered from 1: one for each slot up to the
 	// slot limit, plus any above it still occupied.
 	Slots []Slot
@@ -195,6 +204,10 @@ type Slot struct {
 	// until the slot's reset copies the runner's logs and the node records
 	// it, or zero.
 	Ended Job
+	// Wait is the slot's wait for every slot to be idle, while it's
+	// Preparing, or zero (#492). A waiting slot isn't runnerless: it has
+	// no RunnerlessSince and is never Degraded.
+	Wait Wait
 }
 
 // A Phase is what's under way in a slot.
@@ -412,6 +425,10 @@ const (
 	// account's /var/folders folders, so the agent starts no runner while
 	// it hasn't (#306).
 	NoFullDiskAccess
+	// PreparationStuck: a step of the slot's preparation worked for
+	// PrepareWithin without finishing, so the agent stopped it. The
+	// Detail names the step (#492).
+	PreparationStuck
 )
 
 func (r Reason) String() string {
@@ -440,6 +457,8 @@ func (r Reason) String() string {
 		return "Smart App Control is on"
 	case NoFullDiskAccess:
 		return "Silkpool needs Full Disk Access"
+	case PreparationStuck:
+		return "Slot's preparation got stuck"
 	}
 	return fmt.Sprintf("Reason(%d)", int(r))
 }
@@ -576,6 +595,8 @@ func (n Node) deadline() time.Time {
 		switch {
 		case s.Phase == Free && wanted && n.Unlisted:
 			// It waits for a list, not a time.
+		case s.Phase == Free && wanted && n.waits() && n.desktopOf(s.Number) != "":
+			// It waits for the wait to end, not a time.
 		case s.Phase == Free && wanted, s.Phase == RetryingReset, s.Phase == RetryingDelete:
 			times = append(times, s.Failure.RetryAt)
 		case s.Phase != Hosting:

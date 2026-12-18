@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-//go:embed io.github.meschoening.silkpool.agent.plist io.github.meschoening.silkpool.tray.plist Info.plist preinstall postinstall
+//go:embed io.github.meschoening.silkpool.agent.plist io.github.meschoening.silkpool.tray.plist Info.plist preinstall postinstall distribution.xml
 var files embed.FS
 
 // The folders Stage writes, in the folder it's given: what pkgbuild takes
@@ -21,6 +21,17 @@ var files embed.FS
 const (
 	RootDir    = "root"
 	ScriptsDir = "scripts"
+)
+
+// Distribution is the file Stage writes beside those folders, which
+// productbuild takes as --distribution: the distribution productbuild
+// would synthesize for the component package, plus the title installer
+// and the Installer app show as the package's name (#464). It names the
+// component package as Component, which productbuild finds in the folder
+// --package-path gives.
+const (
+	Distribution = "distribution.xml"
+	Component    = "silkpool.pkg"
 )
 
 // Inputs are what a payload is made of besides this package's files: the
@@ -100,11 +111,13 @@ func Payload(in Inputs) ([]Entry, error) {
 	for _, name := range []string{"preinstall", "postinstall"} {
 		entries = append(entries, Entry{Path: ScriptsDir + "/" + name, Mode: 0o755, Content: read(name)})
 	}
+	entries = append(entries, Entry{Path: Distribution, Mode: 0o644, Content: read(Distribution)})
 	return entries, nil
 }
 
 // Stage writes the payload for in into dir, which must not exist yet:
-// pkgbuild's root and scripts, with each file's mode set as listed.
+// pkgbuild's root and scripts, and productbuild's distribution, with
+// each file's mode set as listed.
 func Stage(dir string, in Inputs) error {
 	entries, err := Payload(in)
 	if err != nil {

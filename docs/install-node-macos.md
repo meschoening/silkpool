@@ -5,22 +5,23 @@ A node is a machine enrolled in your Hub, whose slots run your GitHub Actions jo
 ## Before you install
 
 - **A Mac with Apple silicon.** Silkpool's macOS package is for Apple silicon only. Intel Macs aren't supported, and `install.sh` refuses them.
-- **Full Disk Access:** once Silkpool is installed, the Mac needs Full Disk Access for it, given in System Settings by someone at the Mac or over screen sharing. Until then the node shows Degraded and takes no jobs. Read [Full Disk Access](macos-full-disk-access.md) first: your jobs get it too.
+- **Full Disk Access:** once Silkpool is installed, the Mac needs Full Disk Access for it, given in System Settings by someone at the Mac or over screen sharing. Until then the node takes no jobs: while it's paused, as a new node is, it shows the notice "Silkpool needs Full Disk Access", and once on duty, it shows Degraded. Read [Full Disk Access](macos-full-disk-access.md) first: your jobs get it too.
 - **Network:** the node connects out to your Hub's URL, and downloads GitHub's runner application from `github.com` and `release-assets.githubusercontent.com`. The install downloads Silkpool's release from the same two hosts. To take jobs, its runners also reach the GitHub Actions hosts that GitHub lists for [self-hosted runners](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#requirements-for-communication-with-github). The node accepts no connections in, so it works behind NAT.
+- **Toolchains go in the folders of the Mac's software,** such as `/Applications`, `/opt` and `/usr/local`, installed system-wide by an administrator. Jobs run as `_silkpool`, which can't read your home, so a toolchain installed there, as rustup, nvm and pyenv do by default, doesn't work in jobs. A job's `PATH` is launchd's, `/usr/bin:/bin:/usr/sbin:/sbin`, so a workflow adds any other folder its tools are in, such as Homebrew's, with `echo /opt/homebrew/bin >> "$GITHUB_PATH"` in a step before the ones that use them. Install git with the Xcode Command Line Tools: `xcode-select --install`, at the Mac or over screen sharing, since it opens a dialog. Without them or Xcode, `/usr/bin/git` is only Apple's stub, and `actions/checkout` quietly downloads the repository through GitHub's REST API instead, with no `.git`, so later steps that need a git repository, such as `git describe`, fail.
 - **Clone a machine before you enroll it, never after.** An enrolled machine's copy carries the same node key, and the Hub shows "This node's key is in use on two machines" until you remove the node and enroll each copy.
 - **On a Mac your organisation manages** with an MDM, ask whoever manages it: Full Disk Access may have to come from a configuration profile.
 
 ## Install and enroll it
 
-The Hub's **Add node** page shows the command for this machine, with a new enrollment code in it. Run it in Terminal, as an administrator:
+The Hub's **Add node** page shows the command for this machine, with a new enrollment code in it. If the Mac's browser says `ERR_ADDRESS_UNREACHABLE` for a Hub on your local network, give it [Local Network access](install-hub-linux.md#set-it-up). Run the command in Terminal, as an administrator:
 
 ```sh
 curl -fsSL https://github.com/meschoening/silkpool/releases/download/v<hub version>/install.sh | sudo sh -s -- <code>
 ```
 
-`install.sh` downloads the release's `.pkg` from the Hub's own release, checks it against the release's `SHA256SUMS`, and installs it with `installer`. The `.pkg` is signed with Silkpool's Developer ID and notarized by Apple. The install starts the agent, and the tray app in the session at the Mac's screen, if an administrator is signed in there. It starts for other administrators when they sign in. Then `install.sh` waits up to 30 seconds for the agent and enrolls the Mac with the code.
+`<hub version>` is the Hub's version, which the Add node page fills in for you, as does `sudo silkpool-hub code new`. On the Hub's machine, `sudo silkpool-hub version` prints it, on its `Hub` line.
 
-Then give Silkpool [Full Disk Access](macos-full-disk-access.md#what-to-set).
+`install.sh` downloads the release's `.pkg` from the Hub's own release, checks it against the release's `SHA256SUMS`, and installs it with `installer`. The `.pkg` is signed with Silkpool's Developer ID and notarized by Apple. The install starts the agent, and the tray app in the session at the Mac's screen, if an administrator is signed in there. It starts for other administrators when they sign in. Then `install.sh` waits up to 30 seconds for the agent and enrolls the Mac with the code.
 
 To install without enrolling, leave the code out. Then enroll the Mac later with a code from the Add node page, or from `sudo silkpool-hub code new` on the Hub's machine:
 
@@ -28,7 +29,19 @@ To install without enrolling, leave the code out. Then enroll the Mac later with
 sudo silkpool enroll <code>
 ```
 
-A code works once, for 24 hours. The Mac enrolls under its host name, unless you give `--name`. A new node is **Paused indefinitely**, with auto-resume off and one slot.
+The Mac enrolls under its host name. To give its node another name, end either command with `--name <name>`:
+
+```sh
+curl -fsSL https://github.com/meschoening/silkpool/releases/download/v<hub version>/install.sh | sudo sh -s -- <code> --name <name>
+```
+
+A name is 1 to 56 ASCII letters, digits and hyphens, starting and ending with a letter or digit, and no other node's, ignoring case. `silkpool enroll` checks it, once Silkpool is installed: if it refuses the name, `install.sh` stops there, failing, with Silkpool installed and the Mac not enrolled, and the code still unused. Enroll it with a name it takes:
+
+```sh
+sudo silkpool enroll <code> --name <name>
+```
+
+A code works once, for 24 hours. The Add node page and `code new` say when it expires, and the Add node page when each code was made, in the Hub machine's time zone, which they name, such as "expires tomorrow 5:15 PM UTC". A new node is **Paused indefinitely**, with auto-resume off and one slot.
 
 A node runs jobs for a **target**: the repository, or the organization's runner group, where its runners register. The Mac enrolls with the Hub's default target. The first target the Hub gets, in the last step of its setup, becomes the default, and `sudo silkpool-hub target default <target>` changes it. A node that enrolls while the Hub has no target has none, and `silkpool resume` refuses it, with "The node has no target: choose a target first." To give it one, finish the Hub's setup, or add a target on the dashboard's **Targets** page, and choose the node's target on its page there, under **Runs jobs for**, or on the Hub's machine:
 
@@ -46,7 +59,7 @@ sudo silkpool-hub node set-target <node> <target> --slots 2-3
 
 Slots you don't name keep the target they have, and `set-target` without `--slots` gives every slot the one target again. A slot runs jobs for its one target, so the node needs a slot limit of at least 2 to take jobs for two targets, and a slot above the slot limit takes none. Every target of a node must belong to one GitHub account, since the slots on a machine aren't kept apart from each other: the Hub refuses another account's target. `sudo silkpool-hub node list` shows each node's targets, and its slots' own.
 
-Check its auto-resume and its slot limit, in the tray app or with the CLI, as [Everyday use](everyday-use.md) says, then put it on duty:
+Give Silkpool [Full Disk Access](macos-full-disk-access.md#what-to-set) before you resume the node. Until you do, the tray app, `silkpool status` and the node's page on the dashboard show the notice "Silkpool needs Full Disk Access", and once on duty, the node shows Degraded and takes no jobs. Then check its auto-resume and its slot limit, in the tray app or with the CLI, as [Everyday use](everyday-use.md) says, and put it on duty:
 
 ```sh
 silkpool resume
@@ -136,6 +149,28 @@ The tray app has the same switches. The dashboard shows them, and can turn them 
 
 A Mac node has no budget: macOS has no way to bound a group of processes' memory and CPU together without breaking common toolchains. The slot limit is the only lever, so set it for what the Mac can spare.
 
+## When a slot waits, or gets stuck
+
+Two parts of a slot's preparation wait until every slot on the machine is idle, since every slot runs as the one service account:
+
+- **The service account's clean.** Once the clean has been due for a day while other slots stayed busy, the next slot being prepared waits for every slot to be idle, then runs it.
+- **A cache folder of a target the node no longer serves.** While one is there, a slot being prepared waits for every slot to be idle, then deletes it.
+
+While a slot waits, the node drains itself so the wait can end: it retires every runner that has no job at once, lets each runner with a job finish it, and gives no slot a new runner until the wait is over. So a wait lasts at most as long as the longest job running when it began. Then every slot gets its runner again.
+
+The waiting slot's row says what it waits for and for how long, such as "Waiting for slot 3's job to finish · 25 min", with "Then Silkpool cleans the service account" below it, and the node says why, such as "Slots 1 and 2 wait for slot 3's job to finish, so the service account can be cleaned." `silkpool status` and its `--json`, `silkpool diagnostics`, the tray and the node's page on the dashboard all show it. Once every slot is idle, the row says "Waiting while Silkpool cleans the service account" until the clean has run, and no slot gets a runner before then. A wait is expected and ends by itself, so it never makes the node Degraded. The agent's log notes it as it starts, every 10 minutes while it lasts, and as it ends.
+
+The rest of a slot's preparation, such as the exposure check or the clean once every slot is idle, may take 15 minutes. Past that, the agent stops it, logs the step it was stuck at, and the slot fails with "Slot's preparation got stuck", naming the step. It tries again by itself, and the node shows Degraded if it keeps failing. If the stuck step won't stop, the slot stays failed rather than start a second preparation beside it.
+
+**If a slot looks stuck,** pause the node and resume it:
+
+```sh
+silkpool pause
+silkpool resume
+```
+
+Pausing retires every idle runner and lets running jobs finish, so any wait ends once they have.
+
 ## Logs and diagnostics
 
 The agent's log is `/Library/Logs/Silkpool/agent.log`. Each runner's own logs are copied to `/Library/Logs/Silkpool/runners/<runner>/` when its job ends, and kept for 14 days, up to 1 GB in all, for an administrator to read there. The diagnostics report never includes them.
@@ -159,6 +194,8 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.meschoening.sil
 curl -fsSL https://github.com/meschoening/silkpool/releases/download/v<hub version>/install.sh | sudo sh
 ```
 
+`<hub version>` is the Hub's new version, since the Hub is upgraded first. On the Hub's machine, `sudo silkpool-hub version` prints it, on its `Hub` line.
+
 The package restarts the agent and the tray app, and running jobs carry on through the restart. Once the new agent starts, it asks to retire each idle runner the old version started, and replaces it with one the new version sets up once it's retired. A runner that already holds a job, or takes one before its retirement goes through, finishes that job first, and its slot's next runner is the new version's. The node stays enrolled. One tray app runs afterwards, whether it was started at sign-in or opened by hand: a tray app opened while another runs in the same account quits at once.
 
 Going back a version isn't supported: the package refuses to install an older version over a newer one. The copy isn't a way back either, so don't put it in place of the agent's state folder.
@@ -173,13 +210,15 @@ sudo silkpool remove
 
 It waits for running jobs to finish, resets the slots, and leaves the Hub for good. If the Hub is gone, use `sudo silkpool remove --force`, which removes the node on this Mac only, then remove it in the Hub too if you can. `remove` asks before it acts, and so does `remove --force`. Where there's no terminal to ask on, as in a script, give `--yes`: `sudo silkpool remove --yes`.
 
+To move the machine to another Hub instead, enroll it there now, without uninstalling: [Move it to another Hub](everyday-use.md#move-it-to-another-hub) gives the steps, and what the Hub and the node don't keep.
+
 macOS has no package uninstaller, so Silkpool has its own. macOS lets it delete the service account only from an app with Full Disk Access, so first give Terminal Full Disk Access, in System Settings ▸ Privacy & Security ▸ Full Disk Access, and quit and reopen it. Over SSH, turn on **Allow full disk access for remote users** in System Settings ▸ General ▸ Sharing ▸ Remote Login instead. Then:
 
 ```sh
 sudo silkpool uninstall
 ```
 
-It stops the tray app in every account, one opened by hand too, and deletes everything Silkpool put on the Mac: the program, the app, the launchd jobs, the service account, `/var/db/silkpool`, `/Library/Logs/Silkpool`, `/var/run/silkpool` and the package's receipt. While the Mac is still enrolled, it refuses and changes nothing.
+It stops the tray app in every account, one opened by hand too, and deletes everything Silkpool put on the Mac: the program, the app, the launchd jobs, the service account, `/var/db/silkpool`, `/Library/Logs/Silkpool`, `/var/run/silkpool` and the package's receipt. While the Mac is still enrolled, it refuses and changes nothing. Unlike `remove`, it doesn't ask before it acts, with a terminal or without, and takes no `--yes`, so a script already running as root can run it as it is.
 
 Once it has stopped the agent, it can still stop short, keeping the service account and the agent's state: without Full Disk Access, or while a process still runs as the service account. It says why. Fix that, start the agent again, and run it again:
 

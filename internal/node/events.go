@@ -85,9 +85,12 @@ type EnrollAccepted struct {
 	Zone   *time.Location
 	Target string
 	// Machine is what the agent knows of the machine, as Started has it,
-	// and Console who's signed in at its console, as Console last had it.
-	Machine Machine
-	Console string
+	// Console who's signed in at its console, as Console last had it, and
+	// NoFullDiskAccess whether a Mac's agent hasn't Full Disk Access, as
+	// FullDiskAccess last had it.
+	Machine          Machine
+	Console          string
+	NoFullDiskAccess bool
 }
 
 // EnrollFailed tells a machine that isn't enrolled that its Enroll
@@ -160,6 +163,9 @@ type Started struct {
 	// Console is who is signed in at the machine's console, as Console
 	// reports it later.
 	Console string
+	// NoFullDiskAccess reports that a Mac's agent hasn't Full Disk
+	// Access, as FullDiskAccess reports it later.
+	NoFullDiskAccess bool
 }
 
 // Connected tells the node it has just become connected to its Hub, so

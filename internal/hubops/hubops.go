@@ -90,6 +90,9 @@ type Config struct {
 	// Pin is the pin of the Hub's own key, which enrollment codes carry
 	// when it serves its self-signed certificate, or empty.
 	Pin node.Pin
+	// Fingerprint is the SHA-256 fingerprint of the self-signed
+	// certificate the Hub serves, as init printed it, or empty.
+	Fingerprint string
 	// Version is the Hub's version, and Protocol the version of the
 	// Hub-agent protocol it speaks.
 	Version  string

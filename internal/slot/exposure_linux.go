@@ -54,6 +54,7 @@ func (e *Exposed) Error() string { return e.Detail }
 // failure but a hit is SlotCantStart: the slot can't be vouched for.
 func (s *Slots) Ready(ctx context.Context, n int) node.Event {
 	var cant *CantStart
+	startStep(ctx, StepAccount)
 	s.account.Lock()
 	err := s.PrepareAccount()
 	s.account.Unlock()
@@ -61,6 +62,7 @@ func (s *Slots) Ready(ctx context.Context, n int) node.Event {
 		err = fmt.Errorf("couldn't prepare the service account: %w", err)
 	}
 	if err == nil {
+		startStep(ctx, StepFolders)
 		if err = s.folders(n); err != nil {
 			err = fmt.Errorf("couldn't make slot %d's folder: %w", n, err)
 		}
@@ -72,6 +74,7 @@ func (s *Slots) Ready(ctx context.Context, n int) node.Event {
 		err = s.cacheReady(ctx, n)
 	}
 	if err == nil {
+		startStep(ctx, StepExposure)
 		err = s.Check(ctx)
 	}
 	var exposed *Exposed
@@ -172,7 +175,9 @@ func (s *Slots) check(ctx context.Context) error {
 	exit, err := s.waitUnit(ctx, unit)
 	code := exit.Code
 	if err != nil {
-		s.manager(context.WithoutCancel(ctx), "KillUnit", unit, "all", int32(syscall.SIGKILL))
+		kill, cancel := detached(ctx)
+		defer cancel()
+		s.manager(kill, "KillUnit", unit, "all", int32(syscall.SIGKILL))
 		return fmt.Errorf("the exposure check didn't finish: %w", err)
 	}
 	// systemd holds the pipe's other end until it unloads the unit, so

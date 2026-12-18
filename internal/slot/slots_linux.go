@@ -43,6 +43,9 @@ type Slots struct {
 	// resets is closed when a slot's reset next finishes, or nil if
 	// nobody waits for one.
 	resets chan struct{}
+	// waits are the slots' preparations' waits for every slot to be
+	// idle under way, which the clean tells once it finds every slot idle.
+	waits waits
 
 	// account is held while the service account, its home or its
 	// records change: as it's prepared, as a reset marks it for its
@@ -301,7 +304,9 @@ func (s *Slots) startUnit(ctx context.Context, unit string, props []property, wh
 	select {
 	case result := <-done:
 		if result != "done" {
-			s.unref(context.WithoutCancel(ctx), unit)
+			cleanup, cancel := detached(ctx)
+			defer cancel()
+			s.unref(cleanup, unit)
 			return fmt.Errorf("%s didn't start: its start job ended %s", what, result)
 		}
 		return nil
@@ -463,14 +468,16 @@ func (s *Slots) waitUnit(ctx context.Context, unit string) (Exit, error) {
 		dbus.WithMatchMember("PropertiesChanged"),
 	}
 	defer func() {
-		s.bus.RemoveMatchSignalContext(context.WithoutCancel(ctx), match...)
+		cleanup, cancel := detached(ctx)
+		defer cancel()
+		s.bus.RemoveMatchSignalContext(cleanup, match...)
 		s.mu.Lock()
 		s.watching[path] = slices.DeleteFunc(s.watching[path], func(c chan struct{}) bool { return c == changed })
 		if len(s.watching[path]) == 0 {
 			delete(s.watching, path)
 		}
 		s.mu.Unlock()
-		s.unref(context.WithoutCancel(ctx), unit)
+		s.unref(cleanup, unit)
 	}()
 	if err := s.bus.AddMatchSignalContext(ctx, match...); err != nil {
 		return Exit{}, err
@@ -527,6 +534,18 @@ func (s *Slots) waitUnit(ctx context.Context, unit string) (Exit, error) {
 func (s *Slots) oomKilled(ctx context.Context, obj dbus.BusObject) bool {
 	var kills uint64
 	return storeProperty(ctx, obj, "OOMKills", &kills) == nil && kills > 0
+}
+
+// cleanupTimeout is how long systemd has to answer a call that cleans up
+// after a unit, made whether or not the caller has given up, so that a
+// systemd that doesn't answer can't hold the cleanup, and what it holds,
+// forever.
+const cleanupTimeout = 30 * time.Second
+
+// detached returns a context for cleaning up after a unit, which outlives
+// ctx's cancellation but ends cleanupTimeout from now.
+func detached(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 }
 
 // unref drops this connection's reference to unit, if it holds one, so

@@ -6,7 +6,7 @@
 //
 // It acts only on its own machine. Its words come from package wording,
 // and --json prints the operation's reply as the Hub gave it, which is
-// the automation contract. The exit codes are the node CLI's: 0 for
+// the automation contract; code new adds its install commands to it. The exit codes are the node CLI's: 0 for
 // applied or nothing to change, 1 for refused, 2 for a usage error, and
 // 3 when it couldn't ask the Hub.
 package hubcli
@@ -227,9 +227,9 @@ type session struct {
 	json bool
 }
 
-// clock is the clock times print by.
+// clock is the clock times print by: the Hub's, which names its zone.
 func (s *session) clock() wording.Clock {
-	return wording.Clock{Now: s.env.Now(), Zone: s.env.Zone, Own: s.env.Zone.String()}
+	return wording.HubClock(s.env.Now(), s.env.Zone)
 }
 
 // flags returns a flag set for a command, which takes --json.
@@ -278,12 +278,19 @@ func (s *session) usage(fs *flag.FlagSet, problem string) int {
 // print: a refusal, or that it couldn't ask. With --json, it prints the
 // reply as it came first, whatever it holds.
 func (s *session) ask(ctx context.Context, req hubsocket.Request, out any) int {
+	return s.askShowing(ctx, req, out, nil)
+}
+
+// askShowing is ask, but with --json it prints a reply that isn't a
+// refusal or a failure as show gives it, once out holds the reply,
+// rather than as it came. A nil show prints it as it came.
+func (s *session) askShowing(ctx context.Context, req hubsocket.Request, out any, show func() any) int {
 	req.Version = s.env.Version
 	r, err := hubsocket.Do(ctx, s.env.Socket, s.env.ServerUID, req)
 	if err != nil {
 		return s.cantAsk(err)
 	}
-	if s.json {
+	if s.json && (show == nil || r.Refused != nil || r.Error != nil) {
 		s.printRaw(r.Raw)
 	}
 	switch {
@@ -299,8 +306,14 @@ func (s *session) ask(ctx context.Context, req hubsocket.Request, out any) int {
 		return ExitCantAsk
 	}
 	if err := json.Unmarshal(r.Raw, out); err != nil {
+		if s.json && show != nil {
+			s.printRaw(r.Raw)
+		}
 		fmt.Fprintf(s.env.Stderr, "The Hub's reply to %s isn't one the CLI reads: %v\n", req.Op, err)
 		return ExitCantAsk
+	}
+	if s.json && show != nil {
+		s.printJSON(show())
 	}
 	return ExitOK
 }
@@ -353,14 +366,18 @@ func (s *session) printRaw(raw []byte) {
 	fmt.Fprintln(s.env.Stdout, b.String())
 }
 
-// printJSON prints v as indented JSON.
+// printJSON prints v as indented JSON, with & < > as themselves, so a
+// command in it reads as it runs.
 func (s *session) printJSON(v any) {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	e.SetIndent("", "  ")
+	if err := e.Encode(v); err != nil {
 		fmt.Fprintln(s.env.Stderr, err)
 		return
 	}
-	fmt.Fprintln(s.env.Stdout, string(b))
+	s.env.Stdout.Write(b.Bytes())
 }
 
 // out prints a line.

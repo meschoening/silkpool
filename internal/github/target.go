@@ -45,8 +45,21 @@ func (t Target) String() string {
 
 // Permissions are the product's permissions for a connection to an
 // organization, or to a personal account, which its App's manifest asks
-// for and its installation tokens are narrowed to.
+// for. They include Actions: write, which only the token that cancels a
+// stranded job's run asks for (ADR 0024): every other installation token
+// is narrowed to tokenPermissions, so an App that hasn't accepted
+// Actions: write keeps working for everything else.
 func Permissions(organization bool) map[string]string {
+	p := tokenPermissions(organization)
+	p["actions"] = "write"
+	return p
+}
+
+// tokenPermissions are the permissions every installation token for a
+// target of a connection to an organization, or to a personal account,
+// asks for, but the cancel's (see Cancel): Permissions, with Actions:
+// read.
+func tokenPermissions(organization bool) map[string]string {
 	if organization {
 		return map[string]string{
 			"organization_self_hosted_runners": "write",
@@ -62,12 +75,12 @@ func Permissions(organization bool) map[string]string {
 }
 
 // scope is the token scope for acting on t: narrowed to its repository,
-// with exactly the product's permissions for its kind of connection.
+// with exactly the token permissions for its kind of connection.
 func (t Target) scope() scope {
 	if t.IsOrganization() {
-		return scope{perms: Permissions(true)}
+		return scope{perms: tokenPermissions(true)}
 	}
-	return scope{repos: []string{t.Repo}, perms: Permissions(false)}
+	return scope{repos: []string{t.Repo}, perms: tokenPermissions(false)}
 }
 
 // runners is the path of t's runners endpoints.

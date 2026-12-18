@@ -193,7 +193,11 @@ func CheckURL(s string) (string, error) {
 type Status struct {
 	URL      string   `json:"url"`
 	Listener Listener `json:"listener"`
-	Version  string   `json:"version"`
+	// Fingerprint is the SHA-256 fingerprint of the self-signed
+	// certificate the Hub serves, as init printed it, or empty in the
+	// other modes.
+	Fingerprint string `json:"fingerprint,omitempty"`
+	Version     string `json:"version"`
 	// Protocol is the Hub-agent protocol the Hub speaks, and Accepts the
 	// agents' protocol versions it accepts: its own and the one before.
 	Protocol int   `json:"protocol"`
@@ -253,7 +257,7 @@ func (o *Ops) Status(ctx context.Context) (Status, error) {
 	}
 	s := h.Settings
 	out := Status{
-		URL: s.BaseURL, Listener: Listener{Mode: string(s.Listener.Mode), Address: s.Listener.Address},
+		URL: s.BaseURL, Listener: Listener{Mode: string(s.Listener.Mode), Address: s.Listener.Address}, Fingerprint: o.c.Fingerprint,
 		Version: o.c.Version, Protocol: o.c.Protocol, Accepts: []int{o.c.Protocol},
 		Operator: s.Operator, Setup: Setup{Step: string(s.Setup), Done: slices.Index(Steps, s.Setup) + 1, Of: len(Steps)},
 		Connections: []Connection{}, Targets: len(h.Targets), DefaultTarget: s.DefaultTarget, PoolLabel: s.PoolLabel,

@@ -3,10 +3,11 @@
 Silkpool puts spare computers on duty as self-hosted GitHub Actions runners, and takes them off duty without interrupting builds. You run one **Hub**, and enroll each machine in it as a **node**. Together, its nodes are the Hub's **pool**.
 
 - [Install a Hub on Linux](install-hub-linux.md)
+- [Run a job on the pool](install-hub-linux.md#run-a-job-on-the-pool): the labels each runner carries, and the `runs-on` that chooses them
 - [Install a node on Linux](install-node-linux.md)
 - [Install a node on macOS](install-node-macos.md)
 - [Install a node on Windows](install-node-windows.md)
-- [Everyday use of a node](everyday-use.md): pause and resume it, auto-resume, the slot limit and Emergency stop, from the tray app, the CLI or the dashboard
+- [Everyday use of a node](everyday-use.md): pause and resume it, auto-resume, the slot limit and Emergency stop, from the tray app, the CLI or the dashboard, and [moving it to another Hub](everyday-use.md#move-it-to-another-hub)
 - [macOS nodes: Full Disk Access](macos-full-disk-access.md): Silkpool needs it to clean up between jobs, and your jobs get it too
 - [Windows nodes: PowerShell's execution policy](windows-execution-policy.md): what to set so your jobs' PowerShell steps run
 - [Windows nodes: Microsoft Defender's exclusions](windows-defender.md): the install step that keeps Defender from quarantining Silkpool, and what it costs

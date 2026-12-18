@@ -20,7 +20,7 @@ import (
 
 // migrations make the Hub's schema, one version each. A change to the
 // stored form adds one, and a golden file of the version it makes.
-var migrations = []store.Migration{createV1, addRefusedAt, addSlotTargets, addAuthorized, addAgentVersion}
+var migrations = []store.Migration{createV1, addRefusedAt, addSlotTargets, addAuthorized, addAgentVersion, addSlotWaits}
 
 // tooNew is what the operator can do about a database a newer Silkpool
 // wrote. The copy of the state folder made before upgrading is the
@@ -60,6 +60,15 @@ func addAuthorized(*sql.Tx) error { return nil }
 // started each runner (#434). The bodies are JSON, and a mirror without
 // them has none, so the tables don't change.
 func addAgentVersion(*sql.Tx) error { return nil }
+
+// addSlotWaits makes version 6, whose nodes' mirrors' slots can carry
+// their wait for every slot to be idle, and whose failures the reason
+// preparation-stuck (#492); and whose runner records can carry the
+// backstop for a stranded job, and whose history the runs the Hub
+// cancelled for one (#423, ADR 0024). The bodies are JSON, and a slot
+// without a wait has none, and a record without the backstop none under
+// way, so the tables don't change.
+func addSlotWaits(*sql.Tx) error { return nil }
 
 func createV1(tx *sql.Tx) error {
 	for _, name := range tableNames {
@@ -245,6 +254,18 @@ type storedRecord struct {
 	Relay    bool   `json:"relay,omitempty"`
 	Attempts int    `json:"attempts,omitempty"`
 	RetryAt  string `json:"retry_at,omitempty"`
+	// The backstop for a stranded job (ADR 0024): whether its node's
+	// report has listed it, when one showed it gone, whether GitHub refused its latest DELETE, how far
+	// the Hub is with the job, the job's run and ID, and its failed
+	// lookups and cancels.
+	Hosted    bool      `json:"hosted,omitempty"`
+	GoneAt    string    `json:"gone_at,omitempty"`
+	Refused   bool      `json:"refused,omitempty"`
+	Stranding string    `json:"stranding,omitempty"`
+	Run       store.Run `json:"run,omitzero"`
+	Job       int64     `json:"job,omitempty"`
+	Checks    int       `json:"checks,omitempty"`
+	CheckAt   string    `json:"check_at,omitempty"`
 }
 
 type storedConnectionState struct {
@@ -260,6 +281,13 @@ var (
 		registration.Delivering: "delivering",
 		registration.Live:       "live",
 		registration.Stale:      "stale",
+	})
+	strandings = store.NewCodes("stranding", map[registration.Stranding]string{
+		registration.NotStranded: "",
+		registration.Finding:     "finding",
+		registration.Found:       "found",
+		registration.Cancelling:  "cancelling",
+		registration.Settled:     "settled",
 	})
 	// revivePhases are a stale record's Revive: none, or the phase it
 	// goes back to if its target is lost.
@@ -370,6 +398,8 @@ func rows(h Hub) (map[string][]store.Row, error) {
 			Node: r.Node, Slot: r.Slot, Target: r.Target, Desktop: r.Desktop, ID: r.ID, Phase: code(&e, recordPhases, r.Phase),
 			Lost: r.Lost, Revive: code(&e, revivePhases, r.Revive), Retiring: r.Retiring, Deleting: r.Deleting, Relay: r.Relay,
 			Attempts: r.Attempts, RetryAt: store.Stamp(r.RetryAt),
+			Hosted: r.Hosted, GoneAt: store.Stamp(r.GoneAt), Refused: r.Refused, Stranding: code(&e, strandings, r.Stranding),
+			Run: store.Run(r.Run), Job: r.Job, Checks: r.Checks, CheckAt: store.Stamp(r.CheckAt),
 		}))
 	}
 	for _, id := range slices.Sorted(maps.Keys(h.Records.Connected)) {
@@ -509,6 +539,9 @@ type storedHubHappening struct {
 	// A sign-in's remote address, and a refused one's GitHub login.
 	Address string `json:"address,omitempty"`
 	Login   string `json:"login,omitempty"`
+	// A stranded job's runner, and the run the Hub cancelled.
+	Runner string    `json:"runner,omitempty"`
+	Run    store.Run `json:"run,omitzero"`
 }
 
 // The kinds of entry the Hub writes.
@@ -535,6 +568,7 @@ const (
 	keepHistoryChanged   = "keep-history-changed"
 	signedIn             = "signed-in"
 	signInRefused        = "sign-in-refused"
+	strandedRunCancelled = "stranded-run-cancelled"
 )
 
 func (e *encoder) entry(entry pool.Entry) storedEntry {
@@ -604,6 +638,8 @@ func (e *encoder) hubHappening(what any) storedHubHappening {
 		return storedHubHappening{Kind: signedIn, Address: h.Address}
 	case pool.SignInRefused:
 		return storedHubHappening{Kind: signInRefused, Login: h.Login, Address: h.Address}
+	case pool.StrandedRunCancelled:
+		return storedHubHappening{Kind: strandedRunCancelled, Runner: h.Runner, Run: store.Run(h.Run)}
 	}
 	e.fail(fmt.Errorf("%T has no stored form", what))
 	return storedHubHappening{}
@@ -703,6 +739,8 @@ func (s storedHubHappening) toHappening() (any, error) {
 		return pool.SignedIn{Address: s.Address}, nil
 	case signInRefused:
 		return pool.SignInRefused{Login: s.Login, Address: s.Address}, nil
+	case strandedRunCancelled:
+		return pool.StrandedRunCancelled{Runner: s.Runner, Run: node.Run(s.Run)}, nil
 	}
 	return nil, errNotTheHubs
 }
@@ -885,6 +923,9 @@ func load(db *store.DB) (Hub, error) {
 			Phase: value(d, "runners", r.Key, recordPhases, s.Phase),
 			Lost:  s.Lost, Revive: value(d, "runners", r.Key, revivePhases, s.Revive), Retiring: s.Retiring, Deleting: s.Deleting, Relay: s.Relay,
 			Attempts: s.Attempts, RetryAt: d.time("runners", r.Key, s.RetryAt),
+			Hosted: s.Hosted, GoneAt: d.time("runners", r.Key, s.GoneAt), Refused: s.Refused,
+			Stranding: value(d, "runners", r.Key, strandings, s.Stranding),
+			Run:       node.Run(s.Run), Job: s.Job, Checks: s.Checks, CheckAt: d.time("runners", r.Key, s.CheckAt),
 		})
 	}
 	for _, r := range tables["registration_nodes"] {

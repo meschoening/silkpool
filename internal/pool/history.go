@@ -50,7 +50,8 @@ const (
 	// removals started. An auto-resume isn't one: no one sent it, so
 	// of Activity's filters only All shows it.
 	FilterCommands Filter = iota + 1
-	// FilterJobs: jobs, and desktop jobs' approvals.
+	// FilterJobs: jobs, desktop jobs' approvals, and the runs of
+	// stranded jobs the Hub cancelled.
 	FilterJobs
 	// FilterProblems: Degraded episodes, their ends, notices raised,
 	// runner versions refused, and connections refused.
@@ -90,7 +91,7 @@ func (e Entry) Filter() Filter {
 		return FilterCommands
 	case RemovalStarted:
 		return FilterCommands
-	case node.Job, node.DesktopJobAnswered:
+	case node.Job, node.DesktopJobAnswered, StrandedRunCancelled:
 		return FilterJobs
 	case node.DegradedBegan, node.DegradedEnded, node.NoticeRaised, node.RunnerVersionRefused, ConnectionRefused:
 		return FilterProblems
@@ -243,6 +244,16 @@ type LostTarget struct{ Target string }
 
 // RegainedTarget records that the Hub can see Target on GitHub again.
 type RegainedTarget struct{ Target string }
+
+// StrandedRunCancelled records that the Hub cancelled Run, whose job was
+// still running on GitHub registration.StrandedAfter after Runner had
+// gone from the entry's node, with no result reported: a stranded job
+// (ADR 0024). The Hub does it, so the Hub is its origin. Run's
+// repository is GitHub's text, scrubbed as the Hub copied it in.
+type StrandedRunCancelled struct {
+	Runner string
+	Run    node.Run
+}
 
 // hubOrigin is the origin of what the Hub does on its own.
 var hubOrigin = node.Origin{Surface: node.Hub}

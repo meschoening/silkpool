@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/meschoening/silkpool/internal/diagnostics"
+	"github.com/meschoening/silkpool/internal/node"
 	"github.com/meschoening/silkpool/internal/store"
 	"github.com/meschoening/silkpool/internal/zone"
 )
@@ -129,7 +130,8 @@ func runnerApp(app diagnostics.RunnerApp) []string {
 }
 
 // slotLines is a line for each slot: its number, phase, runner and job,
-// and its failure, with its detail.
+// its wait for every slot to be idle, or the clean or the tidy it waits
+// on once none holds a runner, and its failure, with its detail.
 func slotLines(slots []store.Slot) []string {
 	var lines []string
 	for _, s := range slots {
@@ -139,6 +141,21 @@ func slotLines(slots []store.Slot) []string {
 		}
 		if s.Runner.Job != "" {
 			line += " · " + s.Runner.Job
+		}
+		if w := s.Wait; w.For != "" {
+			why := w.For
+			r, err := store.ToWaitReason(w.For)
+			if err == nil {
+				why = r.String()
+			}
+			switch on := node.SlotsOf(w.On...); {
+			case on != 0:
+				line += fmt.Sprintf(" · waiting for every slot to be idle, for %s, on slots %s, since %s", why, on, w.Since)
+			case err == nil:
+				line += fmt.Sprintf(" · waiting %s, since %s", waitsWhile(r), w.Since)
+			default:
+				line += fmt.Sprintf(" · waiting for every slot to be idle, for %s, since %s", why, w.Since)
+			}
 		}
 		if f := s.Failure; f.Reason != "" {
 			why := f.Reason

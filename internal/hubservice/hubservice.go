@@ -129,7 +129,7 @@ func Serve(ctx context.Context, c Config) error {
 	if settings.HubID == "" {
 		return errors.New("the Hub isn't set up: run sudo silkpool-hub init --url <its URL>")
 	}
-	ln, pin, err := listen(c, settings.Listener)
+	ln, own, err := listen(c, settings.Listener)
 	if err != nil {
 		return err
 	}
@@ -147,7 +147,7 @@ func Serve(ctx context.Context, c Config) error {
 	defer cancel()
 	gh := hubgithub.New(hubgithub.Config{Dir: c.StateDir, BaseURL: c.GitHubAPI, Web: c.GitHubWeb, HTTP: c.GitHubHTTP, Log: log})
 	h := hub.New(s, hub.Config{GitHub: gh, Log: log})
-	ops := hubops.New(hubops.Config{Hub: h, GitHub: gh, Web: c.GitHubWeb, Pin: pin, Version: c.Version, Protocol: wire.Protocol})
+	ops := hubops.New(hubops.Config{Hub: h, GitHub: gh, Web: c.GitHubWeb, Pin: own.pin, Fingerprint: own.fingerprint, Version: c.Version, Protocol: wire.Protocol})
 	var dashboard http.Handler
 	if c.Dashboard != nil {
 		dashboard = c.Dashboard(ops)
@@ -207,40 +207,49 @@ func routes(agents, dashboard http.Handler) http.Handler {
 	return mux
 }
 
-// listen listens as the Hub's listener l says, and returns the pin of the
-// key it serves in the self-signed mode, which enrollment codes carry.
-func listen(c Config, l hubstore.Listener) (net.Listener, node.Pin, error) {
+// selfSigned is what the Hub serves in the self-signed mode: the pin of
+// its key, which enrollment codes carry, and its certificate's SHA-256
+// fingerprint, which status shows.
+type selfSigned struct {
+	pin         node.Pin
+	fingerprint string
+}
+
+// listen listens as the Hub's listener l says, and returns, in the
+// self-signed mode, the key and certificate it serves.
+func listen(c Config, l hubstore.Listener) (net.Listener, selfSigned, error) {
 	var cfg *tls.Config
-	var pin node.Pin
+	var own selfSigned
 	switch l.Mode {
 	case hubstore.SelfSigned:
 		pair, err := readPair(c.StateDir)
 		if err != nil {
-			return nil, "", fmt.Errorf("the Hub's own key and certificate, which init made: %w", err)
+			return nil, selfSigned{}, fmt.Errorf("the Hub's own key and certificate, which init made: %w", err)
 		}
-		cfg, pin = &tls.Config{Certificates: []tls.Certificate{pair}}, node.Pin(wire.PinOf(pair.Leaf))
+		cfg = &tls.Config{Certificates: []tls.Certificate{pair}}
+		own = selfSigned{pin: node.Pin(wire.PinOf(pair.Leaf)), fingerprint: fingerprint(pair.Leaf.Raw)}
 	case hubstore.CertificateFiles:
 		if c.Credentials == "" {
-			return nil, "", errors.New("the Hub serves certificate files that systemd hands it through LoadCredential=, and $CREDENTIALS_DIRECTORY is unset: start it with systemctl start silkpool-hub")
+			return nil, selfSigned{}, errors.New("the Hub serves certificate files that systemd hands it through LoadCredential=, and $CREDENTIALS_DIRECTORY is unset: start it with systemctl start silkpool-hub")
 		}
 		pair, err := readPair(c.Credentials)
 		if err != nil {
-			return nil, "", fmt.Errorf("the certificate files systemd handed the Hub: %w", err)
+			return nil, selfSigned{}, fmt.Errorf("the certificate files systemd handed the Hub: %w", err)
 		}
 		cfg = &tls.Config{Certificates: []tls.Certificate{pair}}
 	case hubstore.BehindProxy:
 	default:
-		return nil, "", fmt.Errorf("the Hub's listener mode %q isn't one it has", l.Mode)
+		return nil, selfSigned{}, fmt.Errorf("the Hub's listener mode %q isn't one it has", l.Mode)
 	}
 	ln, err := net.Listen("tcp", l.Address)
 	if err != nil {
-		return nil, "", err
+		return nil, selfSigned{}, err
 	}
 	if cfg != nil {
 		cfg.MinVersion = tls.VersionTLS12
 		ln = tls.NewListener(ln, cfg)
 	}
-	return ln, pin, nil
+	return ln, own, nil
 }
 
 // readPair reads the certificate and key in dir, holding the key as a

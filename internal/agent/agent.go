@@ -67,6 +67,9 @@ type Found struct {
 	Cache bool
 	// Console is who's signed in at the machine's console (node.Started).
 	Console string
+	// NoFullDiskAccess reports that a Mac's agent hasn't Full Disk Access
+	// (node.Started).
+	NoFullDiskAccess bool
 }
 
 // Listen is node.StartListener with the runner's JIT config, which the
@@ -147,8 +150,11 @@ type Agent struct {
 	// console is who the OS last said is signed in at the console, which
 	// an enrollment brings the new node (node.EnrollAccepted).
 	console string
-	jobs    chan func()
-	inbox   inbox
+	// noFullDiskAccess is whether the OS last said a Mac's agent hasn't
+	// Full Disk Access, which an enroll carries too.
+	noFullDiskAccess bool
+	jobs             chan func()
+	inbox            inbox
 	// running is closed once Run has applied Started, and done once Run
 	// has returned.
 	running, done chan struct{}
@@ -250,10 +256,17 @@ func (a *Agent) Run(ctx context.Context) error {
 	if n := a.store.Node(); n.Enrolled {
 		a.machine(node.SetAuthorized{Owner: n.Scope.Owner, Logins: slices.Clone(n.Authorized)})
 	}
+	// The node doesn't store whether the agent has Full Disk Access, so
+	// it's told before any log is replayed, which would otherwise clear
+	// the notice it shows, and Started raise it again (#463). With no log
+	// to replay, Started tells it, and nothing else is applied first.
+	if found.NoFullDiskAccess && len(found.Logs) > 0 {
+		a.apply(node.FullDiskAccess{Granted: false})
+	}
 	for _, e := range found.Logs {
 		a.apply(e)
 	}
-	a.apply(node.Started{Alive: found.Alive, Installs: found.Installs, Machine: a.c.Resources, Cache: found.Cache, Console: found.Console})
+	a.apply(node.Started{Alive: found.Alive, Installs: found.Installs, Machine: a.c.Resources, Cache: found.Cache, Console: found.Console, NoFullDiskAccess: found.NoFullDiskAccess})
 	close(a.running)
 	for a.err == nil {
 		select {
@@ -365,9 +378,11 @@ func (a *Agent) await(ctx context.Context, reply chan node.Reply) (node.Reply, e
 func (a *Agent) apply(e agentstore.Event) []node.Effect {
 	switch e := e.(type) {
 	case node.Started:
-		a.console = e.Console
+		a.console, a.noFullDiskAccess = e.Console, e.NoFullDiskAccess
 	case node.Console:
 		a.console = e.Account
+	case node.FullDiskAccess:
+		a.noFullDiskAccess = !e.Granted
 	}
 	effects := a.applyOne(e)
 	for len(a.queue) > 0 && a.err == nil {
@@ -821,7 +836,7 @@ func (a *Agent) enrollAtHub(eff node.EnrollAtHub) {
 				a.apply(node.EnrollFailed{ID: eff.ID, Reason: answer.Refused})
 			default:
 				a.apply(agentstore.Accepted{
-					EnrollAccepted: node.EnrollAccepted{ID: eff.ID, Zone: eff.Zone, Target: answer.Target, Machine: a.c.Resources, Console: a.console},
+					EnrollAccepted: node.EnrollAccepted{ID: eff.ID, Zone: eff.Zone, Target: answer.Target, Machine: a.c.Resources, Console: a.console, NoFullDiskAccess: a.noFullDiskAccess},
 					Node:           answer.Node,
 					Hub:            agentstore.Hub{ID: answer.Hub, URL: en.code.URL, Pin: en.code.Pin},
 				})

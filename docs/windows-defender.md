@@ -43,7 +43,7 @@ Both folders should be listed. Then install as [Install a node on Windows](insta
 
 `install.ps1` downloads the release's zip into a temporary folder, unzips it there, and runs `silkpool.exe install` from that folder, which copies the programs into `C:\Program Files\Silkpool`. The exclusions above don't cover that temporary copy. If Defender flags it, the install stops with the virus message and Silkpool isn't installed.
 
-Don't exclude your temporary folder: other programs use it too. Install from a folder of your own instead, excluded for the install alone. In a PowerShell run as administrator, with `<version>` the release's version and `amd64` or `arm64` for the machine:
+Don't exclude your temporary folder: other programs use it too. Install from a folder of your own instead, excluded for the install alone. In a PowerShell run as administrator, with `<version>` the Hub's version and `amd64` or `arm64` for the machine. On the Hub's machine, `sudo silkpool-hub version` prints the Hub's version, on its `Hub` line:
 
 ```powershell
 $dir = 'C:\SilkpoolSetup'

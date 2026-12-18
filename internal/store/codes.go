@@ -97,6 +97,12 @@ var (
 		node.WrongNodeKey:         "wrong-node-key",
 		node.SmartAppControlOn:    "smart-app-control-on",
 		node.NoFullDiskAccess:     "no-full-disk-access",
+		node.PreparationStuck:     "preparation-stuck",
+	})
+	waitReasons = NewCodes("wait reason", map[node.WaitReason]string{
+		0:                  "",
+		node.WaitsForClean: "clean",
+		node.WaitsForCache: "cache",
 	})
 	surfaces = NewCodes("surface", map[node.Surface]string{
 		0:                   "",
@@ -125,6 +131,7 @@ var (
 		node.NoticeSlotExposed:      "slot-exposed",
 		node.NoticeDesktopJob:       "desktop-job",
 		node.NoticeDesktopLeftovers: "desktop-leftovers",
+		node.NoticeFullDiskAccess:   "no-full-disk-access",
 	})
 	approvals = NewCodes("desktop job approval", map[node.Approval]string{
 		node.NotAsked: "",

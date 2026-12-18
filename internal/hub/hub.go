@@ -46,7 +46,8 @@ import (
 )
 
 // GitHub carries out the Hub's GitHub work: registration's
-// GenerateJITConfig and DeleteRunner, runnerapp's CheckDownloads and
+// GenerateJITConfig, DeleteRunner, FindJob and CancelRun, the last two
+// with a Spent before their event, runnerapp's CheckDownloads and
 // FetchLatest, and the Hub's own polls, ListRunners, CheckTargets and
 // ReadJobs, whose JobsRead the Hub keeps rather than applies.
 // The Hub calls Carry on a goroutine of its own for each, with its state
@@ -143,12 +144,21 @@ type Hub struct {
 	listing, checking map[string]bool
 	// The waiting jobs (jobs.go): each target's, by its key; for each
 	// connection, by its account, whether a read is out, when the last
-	// began, and when the next is due; and what ReadJobsNow waits for,
-	// a read once more after the one out, and the reads' waiters.
+	// began, and when the next is due, and what other work spent of the
+	// budget while a read was out; and what ReadJobsNow waits for, a read
+	// once more after the one out, and the reads' waiters.
 	waiting                map[string]TargetJobs
 	readingJobs, jobsAgain map[string]bool
 	jobsBegan, nextJobs    map[string]time.Time
-	jobsKept               map[string][]chan struct{}
+	spentReading           map[string]time.Duration
+	// The backstop's lookups (jobs.go): for each connection, by its
+	// account, those waiting their turn, in order, the runner of the one
+	// out, and whether one went since its last read of the waiting jobs
+	// began.
+	lookups      map[string][]registration.FindJob
+	lookingUp    map[string]string
+	lookedUpOnce map[string]bool
+	jobsKept     map[string][]chan struct{}
 	// enrolling is the enrollment being applied, which its effects
 	// answer.
 	enrolling *enrollment
@@ -156,6 +166,10 @@ type Hub struct {
 	// asked counts them, for their IDs.
 	asks  map[string]*ask
 	asked int
+	// githubOut counts the GitHub work that's out, and settled holds what
+	// SettleGitHub waits for, closed once none is.
+	githubOut int
+	settled   []chan struct{}
 }
 
 // New returns a Hub over s, which must be freshly opened: Run applies
@@ -173,20 +187,24 @@ func New(s *hubstore.Store, c Config) *Hub {
 	}
 	return &Hub{
 		store: s, c: c, log: log,
-		jobs:        make(chan func()),
-		running:     make(chan struct{}),
-		done:        make(chan struct{}),
-		links:       map[string]*link{},
-		jit:         map[string]secret.Value{},
-		listing:     map[string]bool{},
-		checking:    map[string]bool{},
-		asks:        map[string]*ask{},
-		waiting:     map[string]TargetJobs{},
-		readingJobs: map[string]bool{},
-		jobsAgain:   map[string]bool{},
-		jobsBegan:   map[string]time.Time{},
-		nextJobs:    map[string]time.Time{},
-		jobsKept:    map[string][]chan struct{}{},
+		jobs:         make(chan func()),
+		running:      make(chan struct{}),
+		done:         make(chan struct{}),
+		links:        map[string]*link{},
+		jit:          map[string]secret.Value{},
+		listing:      map[string]bool{},
+		checking:     map[string]bool{},
+		asks:         map[string]*ask{},
+		waiting:      map[string]TargetJobs{},
+		readingJobs:  map[string]bool{},
+		jobsAgain:    map[string]bool{},
+		jobsBegan:    map[string]time.Time{},
+		nextJobs:     map[string]time.Time{},
+		spentReading: map[string]time.Duration{},
+		lookups:      map[string][]registration.FindJob{},
+		lookingUp:    map[string]string{},
+		lookedUpOnce: map[string]bool{},
+		jobsKept:     map[string][]chan struct{}{},
 	}
 }
 
@@ -379,7 +397,9 @@ func (h *Hub) carry(eff hubstore.Effect) {
 		// A runner deleted before its grant never needs its JIT config.
 		delete(h.jit, eff.Runner)
 		h.github(eff)
-	case registration.GenerateJITConfig, runnerapp.CheckDownloads, runnerapp.FetchLatest:
+	case registration.FindJob:
+		h.lookUp(eff)
+	case registration.GenerateJITConfig, registration.CancelRun, runnerapp.CheckDownloads, runnerapp.FetchLatest:
 		h.github(eff)
 	case hubstore.WakeAt:
 		h.wake.Reset(max(eff.At.Sub(h.c.Now()), 0))
@@ -397,9 +417,13 @@ func (h *Hub) github(work hubstore.Effect) {
 		return
 	}
 	ctx, state := h.ctx, h.store.Hub()
+	h.githubOut++
 	h.tasks.Go(func() {
 		events := h.c.GitHub.Carry(ctx, state, work)
 		h.do(ctx, func() {
+			// Any work what came of it began is out by now, so the count
+			// reaches zero only once nothing is.
+			defer h.githubDone()
 			switch w := work.(type) {
 			case ListRunners:
 				delete(h.listing, w.Target)
@@ -425,14 +449,64 @@ func (h *Hub) github(work hubstore.Effect) {
 				return
 			}
 			for _, e := range events {
-				if m, ok := e.(Minted); ok {
-					h.jit[m.Generated.Runner] = m.JITConfig
-					e = m.Generated
+				switch x := e.(type) {
+				case Spent:
+					h.spend(x)
+					continue
+				case Minted:
+					h.jit[x.Generated.Runner] = x.JITConfig
+					e = x.Generated
 				}
 				h.apply(e)
 			}
+			if w, ok := work.(registration.FindJob); ok {
+				h.lookedUp(w)
+			}
 		})
 	})
+}
+
+// githubDone counts one piece of GitHub work no longer out, and ends
+// SettleGitHub's waits once none is.
+func (h *Hub) githubDone() {
+	h.githubOut--
+	if h.githubOut > 0 {
+		return
+	}
+	for _, ch := range h.settled {
+		close(ch)
+	}
+	h.settled = nil
+}
+
+// SettleGitHub waits until no GitHub work the Hub began is out: what
+// came of each piece, and of the work that began from it, has been
+// applied or kept. Every request that work sent GitHub has then been
+// answered, so a test that counts GitHub's requests after it counts
+// only those it caused, and not, say, the check of a runner version
+// that adding a target began (#449). Tests use it, as they do
+// ReadJobsNow; a poll whose time comes later still begins then.
+func (h *Hub) SettleGitHub(ctx context.Context) error {
+	var ch chan struct{}
+	if !h.query(ctx, func() {
+		if h.githubOut > 0 {
+			ch = make(chan struct{})
+			h.settled = append(h.settled, ch)
+		}
+	}) {
+		return ErrStopped
+	}
+	if ch == nil {
+		return nil
+	}
+	select {
+	case <-ch:
+		return nil
+	case <-h.done:
+		return ErrStopped
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // compare lists the runners of each target that holds a stale record,

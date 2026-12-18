@@ -7,7 +7,7 @@
 {{- with .Provenance}}
 <p class="meta">{{.}}</p>
 {{- end}}
-{{- if .LastKnown}}
-<p class="meta">{{.Clock.NotConnected .Since}}</p>
+{{- with .Lost}}
+<p class="meta">{{.}}</p>
 {{- end}}
 </div>{{end}}

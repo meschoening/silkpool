@@ -22,6 +22,13 @@ type Clock struct {
 	Own string
 }
 
+// HubClock is the clock the Hub prints its own times by, on its CLI
+// and its dashboard: in the Hub's zone z, which every time names, "6:06
+// AM UTC", since the operator reading them is seldom where the Hub is.
+func HubClock(now time.Time, z *time.Location) Clock {
+	return Clock{Now: now, Zone: z}
+}
+
 // zone is the zone times print in: Zone, or Central, Silkpool's
 // default, if it has none.
 func (c Clock) zone() *time.Location {

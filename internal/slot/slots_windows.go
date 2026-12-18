@@ -42,6 +42,9 @@ type Slots struct {
 	// resets is closed when a slot's reset next finishes, or nil if
 	// nobody waits for one.
 	resets chan struct{}
+	// waits are the slots' preparations' waits for every slot to be
+	// idle under way, which the clean tells once it finds every slot idle.
+	waits waits
 	// account is held while the service account or its records change:
 	// as a reset marks it for its clean, and throughout the clean.
 	// Whoever holds use too takes use first.

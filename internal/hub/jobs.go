@@ -2,11 +2,13 @@ package hub
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"time"
 
 	"github.com/meschoening/silkpool/internal/github"
 	"github.com/meschoening/silkpool/internal/hubstore"
+	"github.com/meschoening/silkpool/internal/registration"
 )
 
 // The waiting jobs: the jobs GitHub holds queued in the Hub's targets,
@@ -41,6 +43,116 @@ const JobsBudget = 1250
 // waits after the last one began, which took requests.
 func jobsWait(requests int) time.Duration {
 	return max(JobsEvery, time.Duration(requests)*time.Hour/JobsBudget)
+}
+
+// Spent tells the Hub that GitHub work other than a read of the waiting
+// jobs, the backstop's lookups and cancels (ADR 0024), took Requests of
+// the connection with Account's budget for reading jobs. The next read of
+// its waiting jobs waits as long as they'd take of JobsBudget, so the two
+// together keep to it. Carry returns it beside the work's own event, and
+// the Hub keeps it, rather than applying it.
+type Spent struct {
+	Account  string
+	Requests int
+}
+
+// spend puts the next read of a connection's waiting jobs off by the
+// share of JobsBudget that requests took.
+func (h *Hub) spend(s Spent) {
+	if h.readingJobs[s.Account] {
+		// The read out sets the next when it ends, from its own start.
+		h.spentReading[s.Account] += time.Duration(s.Requests) * time.Hour / JobsBudget
+		return
+	}
+	at := h.c.Now()
+	if next := h.nextJobs[s.Account]; next.After(at) {
+		at = next
+	}
+	h.nextJobs[s.Account] = at.Add(time.Duration(s.Requests) * time.Hour / JobsBudget)
+}
+
+// The backstop's lookups of stranded jobs (ADR 0024) keep to the
+// connection's budget for reading jobs, as its reads of the waiting jobs
+// do: a connection's lookups go one at a time, and only while what it
+// has spent reaches no further ahead than JobsEvery. Each one's requests
+// then put its next read off (Spent). A lookup never goes while a read
+// of the waiting jobs is out, nor a scheduled read while a lookup is,
+// though ReadJobsNow's, which tests and the CLI ask for, reads at once;
+// and they take turns: at most one lookup
+// goes between two reads, so neither keeps the other from going. A
+// lookup that can't go yet waits its turn, and the loop tries again
+// every JobsCheck, and as a read or a lookup ends. One whose record is
+// gone, or no longer looking, by its turn is dropped. A lookup for a
+// target the Hub doesn't hold goes at once, and fails.
+
+// lookUp has GitHub carry out a lookup once the connection's budget
+// allows it.
+func (h *Hub) lookUp(eff registration.FindJob) {
+	i := slices.IndexFunc(h.store.Hub().Targets, func(t hubstore.Target) bool { return t.Key == eff.Target })
+	if i < 0 {
+		h.github(eff)
+		return
+	}
+	account := h.store.Hub().Targets[i].Connection
+	// A runner waits once: the newest lookup takes the place of one still
+	// waiting, as from before its node reconnected.
+	if i := slices.IndexFunc(h.lookups[account], func(w registration.FindJob) bool { return w.Runner == eff.Runner }); i >= 0 {
+		h.lookups[account][i] = eff
+	} else {
+		h.lookups[account] = append(h.lookups[account], eff)
+	}
+	h.nextLookup(account)
+}
+
+// nextLookup begins a connection's next lookup, if the budget allows it.
+func (h *Hub) nextLookup(account string) {
+	waiting := h.lookups[account]
+	for len(waiting) > 0 && !h.looking(waiting[0].Runner) {
+		waiting = waiting[1:]
+	}
+	h.lookups[account] = waiting
+	if len(waiting) == 0 {
+		delete(h.lookups, account)
+		return
+	}
+	if h.lookingUp[account] != "" || h.readingJobs[account] || h.lookedUpOnce[account] || h.nextJobs[account].After(h.c.Now().Add(JobsEvery)) {
+		return
+	}
+	h.lookedUpOnce[account] = true
+	h.lookups[account] = waiting[1:]
+	if len(h.lookups[account]) == 0 {
+		delete(h.lookups, account)
+	}
+	h.lookingUp[account] = waiting[0].Runner
+	h.github(waiting[0])
+}
+
+// looking reports whether runner's record is still looking for its
+// stranded job.
+func (h *Hub) looking(runner string) bool {
+	return slices.ContainsFunc(h.store.Hub().Records.Runners, func(r registration.Record) bool {
+		return r.Name == runner && r.Stranding == registration.Finding
+	})
+}
+
+// nextLookups begins each connection's next lookup the budget allows.
+func (h *Hub) nextLookups() {
+	for _, account := range slices.Sorted(maps.Keys(h.lookups)) {
+		h.nextLookup(account)
+	}
+}
+
+// lookedUp ends a lookup, once what came of it is applied, and begins
+// the connection's next one the budget allows.
+func (h *Hub) lookedUp(w registration.FindJob) {
+	for account, runner := range h.lookingUp {
+		if runner == w.Runner {
+			delete(h.lookingUp, account)
+			// A read that fell due while it was out begins first.
+			h.readJobs()
+			return
+		}
+	}
 }
 
 // ReadJobs asks GitHub for the jobs queued in each target of the
@@ -132,10 +244,11 @@ func (h *Hub) ReadJobsNow(ctx context.Context) error {
 // next read is due and isn't out.
 func (h *Hub) readJobs() {
 	for _, account := range h.jobsDue(false) {
-		if !h.readingJobs[account] {
+		if !h.readingJobs[account] && h.lookingUp[account] == "" {
 			h.beginJobs(account)
 		}
 	}
+	h.nextLookups()
 }
 
 // jobsDue returns the connections that have a target that isn't lost
@@ -162,6 +275,7 @@ func (h *Hub) jobsDue(all bool) []string {
 func (h *Hub) beginJobs(account string) {
 	h.readingJobs[account] = true
 	h.jobsBegan[account] = h.c.Now()
+	delete(h.lookedUpOnce, account)
 	h.github(ReadJobs{Account: account})
 }
 
@@ -172,7 +286,8 @@ func (h *Hub) beginJobs(account string) {
 func (h *Hub) keepJobs(r JobsRead) {
 	at := h.c.Now()
 	delete(h.readingJobs, r.Account)
-	h.nextJobs[r.Account] = h.jobsBegan[r.Account].Add(jobsWait(r.Requests))
+	h.nextJobs[r.Account] = h.jobsBegan[r.Account].Add(jobsWait(r.Requests) + h.spentReading[r.Account])
+	delete(h.spentReading, r.Account)
 	for _, t := range r.Targets {
 		tj := h.waiting[t.Target]
 		tj.Target = t.Target
@@ -195,6 +310,7 @@ func (h *Hub) keepJobs(r JobsRead) {
 		h.beginJobs(r.Account)
 		return
 	}
+	h.nextLookup(r.Account)
 	for _, ch := range h.jobsKept[r.Account] {
 		close(ch)
 	}

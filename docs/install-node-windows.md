@@ -9,6 +9,7 @@ A node is a machine enrolled in your Hub, whose slots run your GitHub Actions jo
 - **Smart App Control must be off.** It blocks programs that aren't signed and that Microsoft doesn't know, GitHub's runner application among them, whether or not Silkpool is signed. While it's on, the node shows Degraded, "Smart App Control is on", and runs no jobs. Turn it off in Windows Security ▸ App & browser control.
 - **Policies that run only signed or approved programs,** such as App Control for Business or AppLocker, block Silkpool's programs and GitHub's runner application, which aren't signed. Silkpool isn't tested under such a policy. On a machine your organisation manages, ask whoever manages it.
 - **Network:** the node connects out to your Hub's URL, and downloads GitHub's runner application from `github.com` and `release-assets.githubusercontent.com`. The install downloads Silkpool's release from the same two hosts. To take jobs, its runners also reach the GitHub Actions hosts that GitHub lists for [self-hosted runners](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#requirements-for-communication-with-github). The node accepts no connections in, so it works behind NAT. If it reaches its Hub over Tailscale, turn on [Tailscale's unattended mode](windows-tailscale.md), or after a restart it can't reach the Hub until someone signs in.
+- **Toolchains go in the folders of the machine's software,** such as `C:\Program Files`, installed for all users by an administrator, with their folders on the machine's `Path`, the one under System variables. A job's environment is the service account's, so it finds what's on the machine's `Path`, not what's on yours. A toolchain installed for one user, in their home, doesn't work in jobs. Don't put one at the top of a drive, such as `C:\tools` or `C:\msys64`, either: the exposure check takes away the account's access to such a folder, so a job can't list it. Install git, such as Git for Windows: without git on the machine's `Path`, `actions/checkout` quietly downloads the repository through GitHub's REST API instead, with no `.git`, so later steps that need a git repository, such as `git describe`, fail. Install PowerShell 7 too, for all users, with `pwsh` on the machine's `Path`: its MSI package does both, as `winget install --id Microsoft.PowerShell --installer-type wix` installs it. WinGet's default, the MSIX package, installs it for one user only. Without it on the machine's `Path`, steps with no `shell:` run in Windows PowerShell 5.1, and `shell: pwsh` steps fail.
 - **Clone a machine before you enroll it, never after.** An enrolled machine's copy carries the same node key, and the Hub shows "This node's key is in use on two machines" until you remove the node and enroll each copy.
 
 ## Install and enroll it
@@ -25,6 +26,8 @@ Then run the command the Hub's **Add node** page shows for this machine, with a 
 & ([scriptblock]::Create((irm https://github.com/meschoening/silkpool/releases/download/v<hub version>/install.ps1))) -Code <code>
 ```
 
+`<hub version>` is the Hub's version, which the Add node page fills in for you, as does `sudo silkpool-hub code new`. On the Hub's machine, `sudo silkpool-hub version` prints it, on its `Hub` line.
+
 `install.ps1` picks the zip for the machine, x64 or ARM64, downloads it from the Hub's own release into a temporary folder, checks it against the release's `SHA256SUMS`, and runs `silkpool.exe install` from there, which installs Silkpool and starts its service. The install also starts the tray app for you, unelevated, as signing in would, and other administrators get it when they sign in. Installed with no desktop, as over SSH, it starts at the next sign-in, or from the Start menu's **Silkpool**. Then it waits up to 30 seconds for the service and enrolls the machine with the code. Run it as a command, as Add node gives it, not as a saved script file, so that the execution policy doesn't stop it. If Defender flags the install itself, which the exclusions don't cover, install from a folder of your own as [If Defender flags the install itself](windows-defender.md#if-defender-flags-the-install-itself) says.
 
 To install without enrolling, leave out `-Code` and the code. Then enroll the machine later, from a new PowerShell run as administrator, with a code from the Add node page, or from `sudo silkpool-hub code new` on the Hub's machine:
@@ -33,7 +36,19 @@ To install without enrolling, leave out `-Code` and the code. Then enroll the ma
 silkpool enroll <code>
 ```
 
-A code works once, for 24 hours. The machine enrolls under its host name, unless you give `--name`. A new node is **Paused indefinitely**, with auto-resume off and one slot.
+The machine enrolls under its host name. To give its node another name, end the install command with `-Name <name>`, or `silkpool enroll` with `--name <name>`:
+
+```powershell
+& ([scriptblock]::Create((irm https://github.com/meschoening/silkpool/releases/download/v<hub version>/install.ps1))) -Code <code> -Name <name>
+```
+
+A name is 1 to 56 ASCII letters, digits and hyphens, starting and ending with a letter or digit, and no other node's, ignoring case. `silkpool enroll` checks it, once Silkpool is installed: if it refuses the name, `install.ps1` stops there, failing, with Silkpool installed and the machine not enrolled, and the code still unused. Enroll it with a name it takes, from a new PowerShell run as administrator:
+
+```powershell
+silkpool enroll <code> --name <name>
+```
+
+A code works once, for 24 hours. The Add node page and `code new` say when it expires, and the Add node page when each code was made, in the Hub machine's time zone, which they name, such as "expires tomorrow 5:15 PM UTC". A new node is **Paused indefinitely**, with auto-resume off and one slot.
 
 A node runs jobs for a **target**: the repository, or the organization's runner group, where its runners register. The machine enrolls with the Hub's default target. The first target the Hub gets, in the last step of its setup, becomes the default, and `sudo silkpool-hub target default <target>`, on the Hub's machine, changes it. A node that enrolls while the Hub has no target has none, and `silkpool resume` refuses it, with "The node has no target: choose a target first." To give it one, finish the Hub's setup, or add a target on the dashboard's **Targets** page, and choose the node's target on its page there, under **Runs jobs for**, or on the Hub's machine:
 
@@ -149,6 +164,28 @@ silkpool budget --none
 - The memory budget counts the memory the slots' processes have committed, including what Windows has paged out.
 - The budget is shared by every slot, so running out can end a process in another slot's job.
 
+## When a slot waits, or gets stuck
+
+Two parts of a slot's preparation wait until every slot on the machine is idle, since every slot runs as the one service account:
+
+- **The service account's clean.** Once the clean has been due for a day while other slots stayed busy, the next slot being prepared waits for every slot to be idle, then runs it.
+- **A cache folder of a target the node no longer serves.** While one is there, a slot being prepared waits for every slot to be idle, then deletes it.
+
+While a slot waits, the node drains itself so the wait can end: it retires every runner that has no job at once, lets each runner with a job finish it, and gives no slot a new runner until the wait is over. So a wait lasts at most as long as the longest job running when it began. Then every slot gets its runner again.
+
+The waiting slot's row says what it waits for and for how long, such as "Waiting for slot 3's job to finish · 25 min", with "Then Silkpool cleans the service account" below it, and the node says why, such as "Slots 1 and 2 wait for slot 3's job to finish, so the service account can be cleaned." `silkpool status` and its `--json`, `silkpool diagnostics`, the tray and the node's page on the dashboard all show it. Once every slot is idle, the row says "Waiting while Silkpool cleans the service account" until the clean has run, and no slot gets a runner before then. A wait is expected and ends by itself, so it never makes the node Degraded. The agent's log notes it as it starts, every 10 minutes while it lasts, and as it ends.
+
+The rest of a slot's preparation, such as the exposure check or the clean once every slot is idle, may take 15 minutes. Past that, the agent stops it, logs the step it was stuck at, and the slot fails with "Slot's preparation got stuck", naming the step. It tries again by itself, and the node shows Degraded if it keeps failing. If the stuck step won't stop, the slot stays failed rather than start a second preparation beside it.
+
+**If a slot looks stuck,** pause the node and resume it:
+
+```powershell
+silkpool pause
+silkpool resume
+```
+
+Pausing retires every idle runner and lets running jobs finish, so any wait ends once they have.
+
 ## Logs and diagnostics
 
 The agent's log is `C:\ProgramData\Silkpool\logs\agent.log`. Each runner's own logs are copied to `C:\ProgramData\Silkpool\logs\runners\<runner>\` when its job ends, and kept for 14 days, up to 1 GB in all, for an administrator to read there. The diagnostics report never includes them.
@@ -176,6 +213,8 @@ Running jobs carry on while the agent is stopped: each slot's runner is a servic
 & ([scriptblock]::Create((irm https://github.com/meschoening/silkpool/releases/download/v<hub version>/install.ps1)))
 ```
 
+`<hub version>` is the Hub's new version, since the Hub is upgraded first. On the Hub's machine, `sudo silkpool-hub version` prints it, on its `Hub` line.
+
 It stops and restarts only the agent's service, and running jobs carry on through the restart. Once the new agent starts, it asks to retire each idle runner the old version started, and replaces it with one the new version sets up once it's retired. A runner that already holds a job, or takes one before its retirement goes through, finishes that job first, and its slot's next runner is the new version's. The node stays enrolled. A tray app that's open starts itself again on the new version, and if yours isn't open, the install starts it. The old programs Windows still held are deleted when it next starts.
 
 Going back a version isn't supported: the install refuses an older version over a newer one. The copy isn't a way back either, so don't put it in place of the agent's state folder.
@@ -190,7 +229,9 @@ silkpool remove
 
 It waits for running jobs to finish, resets the slots, and leaves the Hub for good. If the Hub is gone, use `silkpool remove --force`, which removes the node on this machine only, then remove it in the Hub too if you can. `remove` asks before it acts, and so does `remove --force`. Where there's no terminal to ask on, as in a script, give `--yes`: `silkpool remove --yes`.
 
-Then uninstall Silkpool from **Settings ▸ Apps ▸ Installed apps ▸ Silkpool**, or with `silkpool uninstall` in a PowerShell run as administrator. That deletes everything Silkpool put on the machine: the service account and its profile, the slots' services, the agent's service, the entries above, `C:\ProgramData\Silkpool` and the programs. It refuses, and changes nothing, while the machine is still enrolled, while a slot's service runs, or while a process still runs as the service account.
+To move the machine to another Hub instead, enroll it there now, without uninstalling: [Move it to another Hub](everyday-use.md#move-it-to-another-hub) gives the steps, and what the Hub and the node don't keep.
+
+Then uninstall Silkpool from **Settings ▸ Apps ▸ Installed apps ▸ Silkpool**, or with `silkpool uninstall` in a PowerShell run as administrator. That deletes everything Silkpool put on the machine: the service account and its profile, the slots' services, the agent's service, the entries above, `C:\ProgramData\Silkpool` and the programs. It refuses, and changes nothing, while the machine is still enrolled, while a slot's service runs, or while a process still runs as the service account. Unlike `remove`, `silkpool uninstall` doesn't ask before it acts, with a terminal or without, and takes no `--yes`, so a script run as administrator can run it as it is. Run without elevation, as the Apps entry runs it, it starts itself again elevated, which can have Windows ask for an administrator's consent, in a window of its own that waits for Enter once it's done.
 
 The uninstall closes the tray app wherever it's open, for every account signed in. Windows can't delete a program that's still running, such as the `silkpool.exe` the uninstall runs from. The uninstall moves each such program into your temporary folder, says where, and marks it for Windows to delete when the machine next starts. `C:\Program Files\Silkpool` itself is gone, unless another program still has it open, such as a PowerShell whose current folder it is: then the uninstall says so, and Windows deletes the empty folder when the machine next starts.
 

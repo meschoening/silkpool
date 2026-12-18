@@ -162,6 +162,7 @@ func (s *Slots) ReadyDesktop(ctx context.Context, n int, account string) node.Ev
 	fail := func(err error) node.Event {
 		return node.PrepareFailed{Slot: n, Reason: node.SlotCantStart, Detail: detail(err)}
 	}
+	startStep(ctx, StepDesktop)
 	if err := s.slotFolders(n); err != nil {
 		return fail(err)
 	}

@@ -92,6 +92,29 @@ func (a *applying) record(e Event) {
 		a.removing(e.Node)
 	case Listed:
 		a.listed(e)
+	case JobFound:
+		if rec := a.find(e.Runner); rec != nil && rec.Stranding == Finding {
+			rec.Stranding, rec.Run, rec.Job = Found, e.Run, e.Job
+		}
+	case JobNotFound:
+		if rec := a.find(e.Runner); rec != nil && rec.Stranding == Finding {
+			// Nothing is stranded on it, so the next refused DELETE
+			// looks again.
+			rec.Stranding, rec.Refused, rec.Checks = NotStranded, false, 0
+		}
+	case FindFailed:
+		if rec := a.find(e.Runner); rec != nil && rec.Stranding == Finding {
+			a.checkAgain(rec)
+		}
+	case CancelAnswered:
+		switch rec := a.find(e.Runner); {
+		case rec != nil && rec.Stranding == Cancelling:
+			a.cancelAnswered(rec, e)
+		case rec == nil && e.Status == 202:
+			// GitHub cancelled the run, though the record was dropped
+			// while the cancel was out.
+			a.emit(RunCancelled{Node: e.Node, Runner: e.Runner, Run: e.Run})
+		}
 	}
 }
 
@@ -113,6 +136,12 @@ func (a *applying) started() {
 				rec.RetryAt = a.now
 			}
 		}
+		// A lookup or cancel whose answer was lost starts over, once the
+		// evidence rule holds again: a cancel GitHub carried out then
+		// completes the run, so another reads 409.
+		if rec.Stranding != Settled {
+			rec.Stranding = NotStranded
+		}
 	}
 }
 
@@ -126,7 +155,13 @@ func (a *applying) disconnected(node string) {
 		if rec.Node != node {
 			continue
 		}
-		rec.Relay = false
+		// Only a report on its next connection shows the runner gone
+		// again, so a lookup out or waiting to go is over: its answer
+		// changes nothing, and the Hub drops one still waiting.
+		rec.Relay, rec.GoneAt = false, time.Time{}
+		if rec.Stranding == Finding || rec.Stranding == Found {
+			rec.Stranding = NotStranded
+		}
 		switch rec.Phase {
 		case Waiting:
 			rec.Phase = dropped
@@ -151,15 +186,22 @@ func (a *applying) reported(e Reported) {
 		return
 	}
 	var hosted []string
+	resetting := map[int]bool{}
 	for _, s := range e.Report.Slots {
-		if s.Phase == node.Hosting {
+		switch s.Phase {
+		case node.Hosting:
 			hosted = append(hosted, s.Runner.Name)
+		case node.Resetting, node.RetryingReset:
+			resetting[s.Number] = true
 		}
 	}
 	for i := range a.r.Runners {
 		rec := &a.r.Runners[i]
 		if rec.Node != e.Node {
 			continue
+		}
+		if slices.Contains(hosted, rec.Name) {
+			rec.Hosted = true
 		}
 		switch {
 		case rec.Phase == Stale && rec.Revive == Delivering && slices.Contains(hosted, rec.Name):
@@ -169,6 +211,20 @@ func (a *applying) reported(e Reported) {
 			rec.Phase = Live
 		case rec.Phase == Live:
 			a.stale(rec)
+		}
+		// The node's own report is the evidence that a stale record's
+		// runner is gone (ADR 0024), from its first report that no longer
+		// lists it until one that does. A slot drops its runner from the
+		// report as its reset begins, and only the reset ends what's left
+		// of it, so while its slot is still resetting, the report shows
+		// nothing gone yet.
+		if rec.Phase == Stale {
+			switch {
+			case slices.Contains(hosted, rec.Name):
+				rec.GoneAt = time.Time{}
+			case rec.GoneAt.IsZero() && rec.Hosted && !resetting[rec.Slot]:
+				rec.GoneAt = a.now
+			}
 		}
 	}
 	if c.Reconciled {
@@ -277,7 +333,7 @@ func (a *applying) stale(rec *Record) {
 		rec.Phase = dropped
 		return
 	}
-	rec.Phase, rec.Retiring, rec.Attempts = Stale, false, 0
+	rec.Phase, rec.Retiring, rec.Attempts, rec.Refused = Stale, false, 0, false
 	if rec.ID != 0 {
 		a.delete(rec)
 	}
@@ -398,8 +454,14 @@ func (a *applying) listed(e Listed) {
 }
 
 // delete DELETEs rec's registration, unless a DELETE is already out.
+// While a cancel of its stranded job's run is out, the DELETE waits for
+// the cancel's answer.
 func (a *applying) delete(rec *Record) {
 	if rec.Deleting {
+		return
+	}
+	if rec.Stranding == Cancelling {
+		rec.RetryAt = a.now
 		return
 	}
 	rec.Deleting, rec.RetryAt = true, time.Time{}
@@ -438,7 +500,7 @@ func (a *applying) name(prefix string, random uint32) string {
 // target's runner the node turned down without hosting it can't be
 // deleted, so it's gone once the node has its answer.
 func (a *applying) deleted(rec *Record, e Deleted) {
-	rec.Deleting = false
+	rec.Deleting, rec.Refused = false, e.Status == 422
 	own := rec.Phase == Stale || rec.Retiring
 	relayed := rec.Relay
 	if _, ok := a.r.Connected[rec.Node]; ok && (relayed || own && e.Status == 204) {
@@ -458,28 +520,125 @@ func (a *applying) deleted(rec *Record, e Deleted) {
 	}
 }
 
-// settle sends each DELETE whose retry is due.
+// settle takes each stranded job a step on, and sends each DELETE whose
+// retry is due. A cancel goes first, so the DELETE waits for its answer.
 func (a *applying) settle() {
 	for i := range a.r.Runners {
-		if rec := &a.r.Runners[i]; rec.retrying() && !a.now.Before(rec.RetryAt) {
+		rec := &a.r.Runners[i]
+		if rec.Phase == dropped {
+			continue
+		}
+		a.strand(rec)
+		if rec.retrying() && !a.now.Before(rec.RetryAt) {
 			a.delete(rec)
 		}
 	}
 }
 
 // retrying reports whether rec has a retry of the Hub's own DELETE
-// waiting.
+// waiting, which a cancel that's out holds back.
 func (rec Record) retrying() bool {
-	return !rec.RetryAt.IsZero() && !rec.Deleting && rec.Phase != dropped
+	return !rec.RetryAt.IsZero() && !rec.Deleting && rec.Phase != dropped && rec.Stranding != Cancelling
 }
 
-// deadline returns when the next retry is due, or zero if none is.
+// deadline returns when the next retry, or the next lookup of a
+// stranded job, is due, or zero if none is.
 func (r Records) deadline() time.Time {
 	var at time.Time
-	for _, rec := range r.Runners {
-		if rec.retrying() && (at.IsZero() || rec.RetryAt.Before(at)) {
-			at = rec.RetryAt
+	next := func(t time.Time) {
+		if !t.IsZero() && (at.IsZero() || t.Before(at)) {
+			at = t
 		}
 	}
+	for _, rec := range r.Runners {
+		if rec.retrying() {
+			next(rec.RetryAt)
+		}
+		next(r.lookupAt(rec))
+	}
 	return at
+}
+
+// The backstop for a stranded job (ADR 0024): a job GitHub still shows
+// in progress on a runner its node no longer hosts, which no one will
+// ever report. The Hub cancels its run only on the evidence rule: the
+// node's own report, on its connection now, no longer lists the runner;
+// GitHub refused the registration's latest DELETE (422); StrandedAfter
+// has passed since that report; GitHub shows a job in progress on the
+// runner's ID; and a fresh read of that job, just before the cancel,
+// still does.
+
+// lookupAt returns when the Hub looks for rec's stranded job, which is
+// once every other condition of the evidence rule holds, or zero if one
+// of them doesn't, or a lookup is under way or done.
+func (r Records) lookupAt(rec Record) time.Time {
+	if rec.Stranding != NotStranded || !r.evident(rec) {
+		return time.Time{}
+	}
+	at := rec.GoneAt.Add(StrandedAfter)
+	if rec.CheckAt.After(at) {
+		at = rec.CheckAt
+	}
+	return at
+}
+
+// evident reports whether the evidence rule's conditions on GitHub's
+// DELETE and the node's report hold for rec, leaving out the time.
+func (r Records) evident(rec Record) bool {
+	_, connected := r.Connected[rec.Node]
+	return connected && rec.Phase == Stale && !rec.Lost && rec.ID != 0 && rec.Refused && !rec.GoneAt.IsZero()
+}
+
+// strand takes rec's stranded job a step on: it looks for the job once
+// every other condition holds and StrandedAfter has passed, and cancels
+// its run once it's found, if they still hold and no DELETE is out.
+func (a *applying) strand(rec *Record) {
+	switch rec.Stranding {
+	case NotStranded:
+		if at := a.r.lookupAt(*rec); !at.IsZero() && !a.now.Before(at) {
+			rec.Stranding, rec.CheckAt = Finding, time.Time{}
+			a.emit(FindJob{Runner: rec.Name, ID: rec.ID, Target: rec.Target})
+		}
+	case Found:
+		switch {
+		case !a.r.evident(*rec) || a.now.Before(rec.GoneAt.Add(StrandedAfter)):
+			rec.Stranding = NotStranded
+		case !rec.Deleting:
+			rec.Stranding = Cancelling
+			a.emit(CancelRun{Node: rec.Node, Runner: rec.Name, ID: rec.ID, Target: rec.Target, Run: rec.Run, Job: rec.Job})
+		}
+	}
+}
+
+// checkAgain retries rec's lookup on the Hub's backoff, after a lookup
+// or a cancel that failed.
+func (a *applying) checkAgain(rec *Record) {
+	rec.Stranding = NotStranded
+	rec.Checks++
+	rec.CheckAt = a.now.Add(node.Backoff(rec.Checks))
+}
+
+// cancelAnswered records the answer to the cancel of rec's stranded
+// job's run. Once GitHub accepted it, the Hub writes it in history and
+// sends the registration's DELETE again at once, and never cancels for
+// rec again; nor once the run had completed (409), or GitHub refused
+// the cancel (403) or no longer has the run (404). A job the fresh read
+// found ended is looked for again at the next refused DELETE, and any
+// other failure is retried on the Hub's backoff.
+func (a *applying) cancelAnswered(rec *Record, e CancelAnswered) {
+	switch {
+	case e.Ended:
+		rec.Stranding, rec.Refused, rec.Checks = NotStranded, false, 0
+	case e.Status == 202:
+		rec.Stranding, rec.Checks = Settled, 0
+		a.emit(RunCancelled{Node: rec.Node, Runner: rec.Name, Run: rec.Run})
+		if rec.Phase == Stale && !rec.Lost && rec.ID != 0 {
+			rec.Attempts = 0
+			a.delete(rec)
+		}
+	case e.Status == 409 || e.Status == 403:
+		rec.Stranding, rec.Checks = Settled, 0
+	default:
+		a.checkAgain(rec)
+	}
 }

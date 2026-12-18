@@ -11,6 +11,7 @@ import (
 	"github.com/meschoening/silkpool/internal/availability"
 	"github.com/meschoening/silkpool/internal/node"
 	"github.com/meschoening/silkpool/internal/pool"
+	"github.com/meschoening/silkpool/internal/registration"
 )
 
 // The words of the Hub's history, as the dashboard's Activity lists it,
@@ -116,6 +117,11 @@ func (c Clock) History(e pool.Entry, name string) HistoryLine {
 		l.Text = fmt.Sprintf("Lost the target %s: the Hub can't see it on GitHub", Quote(x.Target))
 	case pool.RegainedTarget:
 		l.Text = fmt.Sprintf("Regained the target %s: the Hub can see it on GitHub again", Quote(x.Target))
+	case pool.StrandedRunCancelled:
+		// The text says who did it.
+		l.Text = fmt.Sprintf("Silkpool cancelled run %d in %s: its job was still running on GitHub %s after %s had gone from %s, with no result reported",
+			x.Run.ID, x.Run.Repository, Duration(registration.StrandedAfter), x.Runner, name)
+		l.From, l.Link = "", x.Run.Link()
 	case pool.CodeMade:
 		l.Text = "Made enrollment code " + x.Code
 	case pool.CodeRevoked:
@@ -310,6 +316,8 @@ func notice(n node.Notice) (text, detail string) {
 		return fmt.Sprintf("Notice: desktop job %s waits for approval", n.Detail), ""
 	case node.NoticeDesktopLeftovers:
 		return fmt.Sprintf("Notice: a desktop job in slot %d left something for you to remove", n.Slot), strings.ReplaceAll(n.Detail, "\n", ", ")
+	case node.NoticeFullDiskAccess:
+		return "Notice: " + node.NoFullDiskAccess.String(), ""
 	}
 	return "Notice: " + n.Kind.String(), Sentence(n.Detail)
 }

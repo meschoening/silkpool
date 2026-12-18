@@ -51,9 +51,11 @@ func (s *Slots) CheckAccount(context.Context) error {
 // (cacheFirst); and then the machine's exposure check (Exposure). Any
 // failure but a hit is SlotCantStart: the slot can't be vouched for.
 func (s *Slots) Ready(ctx context.Context, n int) node.Event {
+	startStep(ctx, StepAccount)
 	if err := s.CheckAccount(ctx); err != nil {
 		return node.PrepareFailed{Slot: n, Reason: node.SlotCantStart, Detail: winaccount.Detail(err)}
 	}
+	startStep(ctx, StepFolders)
 	err := s.slotFolders(n)
 	if err == nil {
 		err = s.cleanFirst(ctx)
@@ -62,6 +64,7 @@ func (s *Slots) Ready(ctx context.Context, n int) node.Event {
 		err = s.cacheReady(ctx, n)
 	}
 	if err == nil {
+		startStep(ctx, StepExposure)
 		err = s.Exposure(ctx)
 	}
 	var hit *winexposure.Exposed

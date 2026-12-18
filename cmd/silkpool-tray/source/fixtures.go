@@ -124,6 +124,15 @@ var Fixtures = []Fixture{
 		n.IntentSet = set(at, 60, fromTray, availability.TurnOffAutoResume{})
 		return n, nil
 	}},
+	{"full-disk-access", "Newly enrolled, without Full Disk Access", func(at time.Time, zone *time.Location) (node.Node, error) {
+		n, err := node.New(zone)
+		if err != nil {
+			return node.Node{}, err
+		}
+		n.Target, n.Scope, n.Connected, n.NoFullDiskAccess = "web", repoScope, true, true
+		n.Notices = []node.Notice{{ID: 2, Kind: node.NoticeFullDiskAccess, Raised: at.Add(-2 * time.Minute)}}
+		return n, nil
+	}},
 	{"stopped", "Stopped now", func(at time.Time, zone *time.Location) (node.Node, error) {
 		n := onDuty(zone)
 		n.Availability.Intent = availability.PausedIndefinitely

@@ -17,6 +17,8 @@ The Hub's **Add node** page shows the command for this machine, with a new enrol
 curl -fsSL https://github.com/meschoening/silkpool/releases/download/v<hub version>/install.sh | sudo sh -s -- <code>
 ```
 
+`<hub version>` is the Hub's version, which the Add node page fills in for you, as does `sudo silkpool-hub code new`. On the Hub's machine, `sudo silkpool-hub version` prints it, on its `Hub` line.
+
 `install.sh` picks the `silkpool` package for the machine, downloads it from the Hub's own release, checks it against the release's `SHA256SUMS`, installs it with apt-get, dnf or yum, and enrolls the machine with the code.
 
 To install without enrolling, leave the code out. Then enroll the machine later with a code from the Add node page, or from `sudo silkpool-hub code new` on the Hub's machine:
@@ -25,7 +27,19 @@ To install without enrolling, leave the code out. Then enroll the machine later 
 sudo silkpool enroll <code>
 ```
 
-A code works once, for 24 hours. The machine enrolls under its host name, unless you give `--name`. A new node is **Paused indefinitely**, with auto-resume off and one slot.
+The machine enrolls under its host name. To give its node another name, end either command with `--name <name>`:
+
+```sh
+curl -fsSL https://github.com/meschoening/silkpool/releases/download/v<hub version>/install.sh | sudo sh -s -- <code> --name <name>
+```
+
+A name is 1 to 56 ASCII letters, digits and hyphens, starting and ending with a letter or digit, and no other node's, ignoring case. `silkpool enroll` checks it, once Silkpool is installed: if it refuses the name, `install.sh` stops there, failing, with Silkpool installed and the machine not enrolled, and the code still unused. Enroll it with a name it takes:
+
+```sh
+sudo silkpool enroll <code> --name <name>
+```
+
+A code works once, for 24 hours. The Add node page and `code new` say when it expires, and the Add node page when each code was made, in the Hub machine's time zone, which they name, such as "expires tomorrow 5:15 PM UTC". A new node is **Paused indefinitely**, with auto-resume off and one slot.
 
 A node runs jobs for a **target**: the repository, or the organization's runner group, where its runners register. The machine enrolls with the Hub's default target. The first target the Hub gets, in the last step of its setup, becomes the default, and `sudo silkpool-hub target default <target>` changes it. A node that enrolls while the Hub has no target has none, and `silkpool resume` refuses it, with "The node has no target: choose a target first." To give it one, finish the Hub's setup, or add a target on the dashboard's **Targets** page, and choose the node's target on its page there, under **Runs jobs for**, or on the Hub's machine:
 
@@ -151,6 +165,28 @@ silkpool budget --none
 - On a machine whose `/tmp` is a tmpfs, a slot's `/tmp` counts toward its memory budget.
 - The budget is set through Silkpool, never by editing `silkpool.slice`. Its other settings, such as `AllowedCPUs=`, go in a drop-in: `sudo systemctl edit silkpool.slice`.
 
+## When a slot waits, or gets stuck
+
+Two parts of a slot's preparation wait until every slot on the machine is idle, since every slot runs as the one service account:
+
+- **The service account's clean.** Once the clean has been due for a day while other slots stayed busy, the next slot being prepared waits for every slot to be idle, then runs it.
+- **A cache folder of a target the node no longer serves.** While one is there, a slot being prepared waits for every slot to be idle, then deletes it.
+
+While a slot waits, the node drains itself so the wait can end: it retires every runner that has no job at once, lets each runner with a job finish it, and gives no slot a new runner until the wait is over. So a wait lasts at most as long as the longest job running when it began. Then every slot gets its runner again.
+
+The waiting slot's row says what it waits for and for how long, such as "Waiting for slot 3's job to finish · 25 min", with "Then Silkpool cleans the service account" below it, and the node says why, such as "Slots 1 and 2 wait for slot 3's job to finish, so the service account can be cleaned." `silkpool status` and its `--json`, `silkpool diagnostics`, the tray and the node's page on the dashboard all show it. Once every slot is idle, the row says "Waiting while Silkpool cleans the service account" until the clean has run, and no slot gets a runner before then. A wait is expected and ends by itself, so it never makes the node Degraded. The agent's log notes it as it starts, every 10 minutes while it lasts, and as it ends.
+
+The rest of a slot's preparation, such as the exposure check or the clean once every slot is idle, may take 15 minutes. Past that, the agent stops it, logs the step it was stuck at, and the slot fails with "Slot's preparation got stuck", naming the step. It tries again by itself, and the node shows Degraded if it keeps failing. If the stuck step won't stop, the slot stays failed rather than start a second preparation beside it.
+
+**If a slot looks stuck,** pause the node and resume it:
+
+```sh
+silkpool pause
+silkpool resume
+```
+
+Pausing retires every idle runner and lets running jobs finish, so any wait ends once they have.
+
 ## Logs and diagnostics
 
 The agent's log is `/var/log/silkpool/agent.log`. Each runner's own logs are copied to `/var/log/silkpool/runners/<runner>/` when its job ends, and kept for 14 days, up to 1 GB in all, for an administrator to read there. The diagnostics report never includes them.
@@ -173,6 +209,8 @@ Running jobs carry on while the agent is stopped. Then run the install command o
 curl -fsSL https://github.com/meschoening/silkpool/releases/download/v<hub version>/install.sh | sudo sh
 ```
 
+`<hub version>` is the Hub's new version, since the Hub is upgraded first. On the Hub's machine, `sudo silkpool-hub version` prints it, on its `Hub` line.
+
 The package restarts the agent, and running jobs carry on through the restart. Once the new agent starts, it asks to retire each idle runner the old version started, and replaces it with one the new version sets up once it's retired. A runner that already holds a job, or takes one before its retirement goes through, finishes that job first, and its slot's next runner is the new version's.
 
 Going back a version isn't supported: the package refuses to install an older version over a newer one. The copy isn't a way back either, so don't put it in place of the agent's state folder. The agent numbers each event it reports, and the Hub drops any whose number it has already stored, so it would drop the events the node records next.
@@ -187,13 +225,15 @@ sudo silkpool remove
 
 It waits for running jobs to finish, resets the slots, and leaves the Hub for good. The service account stays until you remove the package. If the Hub is gone, use `sudo silkpool remove --force`, which removes the node on this machine only, then remove it in the Hub too if you can. `remove` asks before it acts, and so does `remove --force`. Where there's no terminal to ask on, as in a script, give `--yes`: `sudo silkpool remove --yes`.
 
+To move the machine to another Hub instead, enroll it there now, without uninstalling: [Move it to another Hub](everyday-use.md#move-it-to-another-hub) gives the steps, and what the Hub and the node don't keep.
+
 Then remove the package:
 
 ```sh
 sudo apt-get remove silkpool
 ```
 
-or `sudo dnf remove silkpool`. That deletes everything Silkpool put on the machine: the program, its units, the service account, `/var/lib/silkpool`, `/var/log/silkpool`, and the budget on `silkpool.slice`, which it stops and unloads. Drop-ins you made with `systemctl edit silkpool.slice` stay. It refuses, and deletes nothing, while a process still runs as the service account or Silkpool can't prove the account is its own. While the machine is still enrolled, the package refuses to be removed:
+or `sudo dnf remove silkpool`. Linux has no `silkpool uninstall`: the package manager uninstalls Silkpool, and asks before it acts, though Silkpool's own removal script asks nothing. In a script, give `-y`: `sudo apt-get remove -y silkpool`. Removing the package deletes everything Silkpool put on the machine: the program, its units, the service account, `/var/lib/silkpool`, `/var/log/silkpool`, and the budget on `silkpool.slice`, which it stops and unloads. Drop-ins you made with `systemctl edit silkpool.slice` stay. It refuses, and deletes nothing, while a process still runs as the service account or Silkpool can't prove the account is its own. While the machine is still enrolled, the package refuses to be removed:
 
 ```text
 This machine is still enrolled in https://hub.example.com. Run `silkpool remove` first, or `silkpool remove --force` if the Hub is gone.

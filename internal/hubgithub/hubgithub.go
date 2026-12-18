@@ -63,6 +63,9 @@ type GitHub struct {
 
 	mu      sync.Mutex
 	clients map[string]client // by connection account
+	// refused holds each connection whose App GitHub refused a stranded
+	// job's cancel (403), which is logged once per connection.
+	refused map[string]bool
 }
 
 // A client is the client for one connection, as the connection was when
@@ -80,7 +83,7 @@ func New(c Config) *GitHub {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &GitHub{c: c, log: log, clients: map[string]client{}}
+	return &GitHub{c: c, log: log, clients: map[string]client{}, refused: map[string]bool{}}
 }
 
 // Carry carries out work with the Hub's state h, and returns the events
@@ -102,6 +105,10 @@ func (g *GitHub) Carry(ctx context.Context, h hubstore.Hub, work hubstore.Effect
 		return g.checkTargets(ctx, h, w)
 	case hub.ReadJobs:
 		return []hubstore.Event{g.readJobs(ctx, h, w)}
+	case registration.FindJob:
+		return g.findJob(ctx, h, w)
+	case registration.CancelRun:
+		return g.cancel(ctx, h, w)
 	}
 	g.log.Error("GitHub work the Hub doesn't carry out", "work", fmt.Sprintf("%T", work))
 	return nil
@@ -164,6 +171,64 @@ func (g *GitHub) delete(ctx context.Context, h hubstore.Hub, w registration.Dele
 	d := cl.Delete(ctx, t.GitHub, w.Runner, w.ID)
 	g.logIf(ctx, slog.LevelInfo, "deleted a runner's registration", "runner", w.Runner, "id", w.ID, "target", w.Target, "status", d.Status, "target_visible", d.TargetVisible)
 	return d
+}
+
+// findJob looks for the job GitHub shows in progress on a stale record's
+// runner (ADR 0024). Its requests count against its connection's budget
+// for reading jobs, which hub.Spent tells the Hub. Without a client for
+// its target, the lookup fails as one with no answer.
+func (g *GitHub) findJob(ctx context.Context, h hubstore.Hub, w registration.FindJob) []hubstore.Event {
+	t, cl, err := g.target(h, w.Target)
+	if err != nil {
+		g.logIf(ctx, slog.LevelError, "couldn't look for a stranded job", "runner", w.Runner, "target", w.Target, "err", err)
+		return []hubstore.Event{registration.FindFailed{Runner: w.Runner}}
+	}
+	counting, requests := github.Counting(ctx)
+	ev := cl.FindJob(counting, t.GitHub, w.Runner, w.ID)
+	switch ev := ev.(type) {
+	case registration.JobFound:
+		g.logIf(ctx, slog.LevelWarn, "GitHub still shows a job in progress on a runner its node no longer hosts, so the Hub cancels its run",
+			"runner", w.Runner, "id", w.ID, "target", w.Target, "repository", ev.Run.Repository, "run", ev.Run.ID, "job", ev.Job)
+	case registration.JobNotFound:
+		g.logIf(ctx, slog.LevelInfo, "GitHub shows no job in progress on a runner GitHub counts busy", "runner", w.Runner, "id", w.ID, "target", w.Target)
+	case registration.FindFailed:
+		g.logIf(ctx, slog.LevelInfo, "couldn't look for a stranded job", "runner", w.Runner, "target", w.Target, "status", ev.Status)
+	}
+	return []hubstore.Event{hub.Spent{Account: t.Connection, Requests: requests()}, ev}
+}
+
+// cancel cancels the run of a stranded job, after a fresh read of the
+// job (ADR 0024). A connection whose App lacks Actions: write is logged
+// once: the cancel isn't retried, and nothing else changes. Without a
+// client for its target, the cancel fails as one with no answer.
+func (g *GitHub) cancel(ctx context.Context, h hubstore.Hub, w registration.CancelRun) []hubstore.Event {
+	t, cl, err := g.target(h, w.Target)
+	if err != nil {
+		g.logIf(ctx, slog.LevelError, "couldn't cancel a stranded job's run", "runner", w.Runner, "target", w.Target, "err", err)
+		return []hubstore.Event{registration.CancelAnswered{Runner: w.Runner, Node: w.Node, Run: w.Run}}
+	}
+	counting, requests := github.Counting(ctx)
+	a := cl.Cancel(counting, t.GitHub, w.Runner, w.ID, w.Run, w.Job)
+	a.Node, a.Run = w.Node, w.Run
+	args := []any{"runner", w.Runner, "target", w.Target, "repository", w.Run.Repository, "run", w.Run.ID, "job", w.Job, "status", a.Status}
+	switch {
+	case a.Ended:
+		g.logIf(ctx, slog.LevelInfo, "a stranded job ended before the Hub cancelled its run", args...)
+	case a.Status == http.StatusAccepted:
+		g.logIf(ctx, slog.LevelWarn, "cancelled a stranded job's run", args...)
+	case a.Status == http.StatusForbidden:
+		g.mu.Lock()
+		first := !g.refused[t.Connection]
+		g.refused[t.Connection] = true
+		g.mu.Unlock()
+		if first {
+			g.logIf(ctx, slog.LevelWarn, "GitHub refused the Hub a stranded job's cancel, so the job stays in progress until GitHub's own timeout: "+
+				"accept the Actions: write permission the GitHub App asks for", append(args, "connection", t.Connection)...)
+		}
+	default:
+		g.logIf(ctx, slog.LevelInfo, "couldn't cancel a stranded job's run", args...)
+	}
+	return []hubstore.Event{hub.Spent{Account: t.Connection, Requests: requests()}, a}
 }
 
 // checkDownloads reads the runner application GitHub serves a target.

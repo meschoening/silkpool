@@ -114,9 +114,11 @@ func (s *Slots) Prepare(ctx context.Context, n int) error {
 // prepare is Prepare without the clean: the slot's folders, the
 // account's check and the slot's temporary folder.
 func (s *Slots) prepare(ctx context.Context, n int) error {
+	startStep(ctx, StepFolders)
 	if err := s.slotFolders(n); err != nil {
 		return err
 	}
+	startStep(ctx, StepAccount)
 	s.account.Lock()
 	defer s.account.Unlock()
 	a, err := s.checkAccount(ctx)

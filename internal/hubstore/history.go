@@ -62,7 +62,7 @@ type HistoryPage struct {
 // which it writes for each node.Happening.
 var filterKinds = map[pool.Filter][]string{
 	pool.FilterCommands:    {"applied-command", removalStarted},
-	pool.FilterJobs:        {"job", "desktop-job-answered"},
+	pool.FilterJobs:        {"job", "desktop-job-answered", strandedRunCancelled},
 	pool.FilterProblems:    {"degraded-began", "degraded-ended", "notice-raised", "runner-version-refused", connectionRefused},
 	pool.FilterConnections: {connectionGap, hubStarted, signedIn, signInRefused},
 	pool.FilterSettings: {enrollment, tombstoned, lostTarget, regainedTarget, runnerVersionChanged,

@@ -7,7 +7,8 @@
 //
 // It builds cmd/silkpool and the tray app for darwin/arm64, stamped with
 // the version, and writes pkg/root, what the .pkg installs as ADR 0013
-// lays it out, and pkg/scripts, its preinstall and postinstall. The out
+// lays it out, pkg/scripts, its preinstall and postinstall, and
+// pkg/distribution.xml, which productbuild builds the .pkg from. The out
 // folder must not exist yet.
 package main
 
@@ -56,5 +57,6 @@ func stage(ctx context.Context, root, version, out string) error {
 	}
 	fmt.Println(filepath.Join(out, macos.RootDir))
 	fmt.Println(filepath.Join(out, macos.ScriptsDir))
+	fmt.Println(filepath.Join(out, macos.Distribution))
 	return nil
 }

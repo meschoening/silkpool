@@ -106,9 +106,13 @@ type Config struct {
 	// DefaultConsoleEvery.
 	ConsoleEvery time.Duration
 	// FullDiskAccess, on macOS only, reports whether the agent has Full
-	// Disk Access before each slot is prepared (macfda.Read), or is nil
-	// to leave it unasked. Elsewhere it's nil.
-	FullDiskAccess func() (bool, error)
+	// Disk Access (macfda.Read), or is nil to leave it unasked. Elsewhere
+	// it's nil. The OS asks it before each slot is prepared, and also as
+	// it starts and every FullDiskAccessEvery after, or
+	// DefaultFullDiskAccessEvery if that's zero, so a paused node can say
+	// it needs it (node.FullDiskAccess, #463).
+	FullDiskAccess      func() (bool, error)
+	FullDiskAccessEvery time.Duration
 }
 
 // DefaultPoll is how often a listener's log is read for new lines,
@@ -123,7 +127,12 @@ const (
 	// DefaultConsoleEvery is how often the OS asks who's signed in at the
 	// console.
 	DefaultConsoleEvery = 2 * time.Second
-	waitRetry           = 5 * time.Second
+	// DefaultFullDiskAccessEvery is how often the OS asks whether a Mac's
+	// agent has Full Disk Access, beside each slot's preparation. It's
+	// one open of a file, and well inside node.MaxRetry, the longest a
+	// Degraded node waits to prepare a slot again.
+	DefaultFullDiskAccessEvery = 30 * time.Second
+	waitRetry                  = 5 * time.Second
 )
 
 // An OS carries out a node's effects on its machine. It's an agent.OS.
@@ -136,7 +145,10 @@ type OS struct {
 	mu    sync.Mutex
 	// slots holds each slot's queue of effects, installs the installs'
 	// queue, and budgets the budgets'.
-	slots    map[int]*queue
+	slots map[int]*queue
+	// stuck holds, by slot, the step of a preparation its watchdog
+	// stopped that hasn't stopped yet.
+	stuck    map[int]string
 	installs queue
 	budgets  queue
 	caches   queue
@@ -180,6 +192,9 @@ func New(ctx context.Context, c Config) *OS {
 	if c.ConsoleEvery == 0 {
 		c.ConsoleEvery = DefaultConsoleEvery
 	}
+	if c.FullDiskAccessEvery == 0 {
+		c.FullDiskAccessEvery = DefaultFullDiskAccessEvery
+	}
 	log := c.Log
 	if log == nil {
 		log = slog.Default()
@@ -187,6 +202,7 @@ func New(ctx context.Context, c Config) *OS {
 	return &OS{
 		c: c, ctx: ctx, log: log,
 		slots:      map[int]*queue{},
+		stuck:      map[int]string{},
 		installed:  map[string]bool{},
 		installing: map[string]chan struct{}{},
 	}
@@ -233,6 +249,11 @@ func (o *OS) Find(ctx context.Context, report func(node.Event)) (agent.Found, er
 	}
 	o.tasks.Go(func() { o.watchConsole(console, report) })
 	found := agent.Found{Alive: alive, Installs: installs, Cache: o.c.Slots.CacheFound(), Console: console}
+	if o.c.FullDiskAccess != nil {
+		granted, failing := o.fullDiskAccess(true, false)
+		found.NoFullDiskAccess = !granted
+		o.tasks.Go(func() { o.watchFullDiskAccess(granted, failing, report) })
+	}
 	for _, n := range slices.Sorted(maps.Keys(recorded)) {
 		runner := recorded[n]
 		if slices.Contains(alive, runner) {
@@ -298,6 +319,9 @@ func (o *OS) setAuthorized(list authorized.List) {
 func (o *OS) Carry(effect any, report func(node.Event)) {
 	switch e := effect.(type) {
 	case node.PrepareSlot:
+		if o.stillStuck(e.Slot, report) {
+			return
+		}
 		o.slot(e.Slot, func() { o.prepare(e.Slot, e.Desktop, report) })
 	case node.AnswerDesktopJob:
 		o.slot(e.Slot, func() { o.answer(e, time.Second, false) })
@@ -420,43 +444,44 @@ func (o *OS) slot(n int, job func()) {
 	o.enqueue(q, job)
 }
 
-// prepare carries out PrepareSlot: what the machine's settings block
-// first, Smart App Control on Windows and Full Disk Access on a Mac
-// (blocked); then the service account's check, its clean if it's due
-// and the exposure check, then an install of the runner application to
-// start from. A preparation the OS's stop cut short reports nothing.
-func (o *OS) prepare(n int, desktop string, report func(node.Event)) {
+// preparing is a preparation's work, which prepare watches: what the
+// machine's settings block first, Smart App Control on Windows and Full
+// Disk Access on a Mac (blocked); then the service account's check, its
+// clean if it's due and the exposure check, then an install of the
+// runner application to start from. It tells p each step, and each wait
+// for every slot to be idle. A preparation cut short, by the OS's stop
+// or by its watchdog, returns nil.
+func (o *OS) preparing(ctx context.Context, n int, desktop string, report func(node.Event), p *preparation) node.Event {
+	p.Step(stepBlocked)
 	if r := o.blocked(); r != 0 {
-		report(node.PrepareFailed{Slot: n, Reason: r})
-		return
+		return node.PrepareFailed{Slot: n, Reason: r}
 	}
+	ctx = slot.WithProgress(ctx, p)
 	var e node.Event
 	if desktop != "" {
-		e = o.c.Slots.ReadyDesktop(o.ctx, n, desktop)
+		e = o.c.Slots.ReadyDesktop(ctx, n, desktop)
 	} else {
-		e = o.c.Slots.Ready(o.ctx, n)
+		e = o.c.Slots.Ready(ctx, n)
 	}
-	if o.ctx.Err() != nil {
-		return
+	if ctx.Err() != nil {
+		return nil
 	}
 	o.tidied(report)
 	if _, ok := e.(node.Prepared); !ok {
-		report(e)
-		return
+		return e
 	}
-	if e := o.usable(n); e != nil {
-		report(e)
-	}
+	p.Step(stepInstall)
+	return o.usable(ctx, n)
 }
 
 // usable returns Prepared once slot n has an install to start from, as
 // soon as there is one, waiting for an install under way, or
 // PrepareFailed with RunnerAppUnavailable if there's none. It returns
-// nil if the OS stops meanwhile. When the node asks for the first
+// nil if ctx ends meanwhile. When the node asks for the first
 // install, it asks in the same Apply as the preparation, just after it:
 // the install counts as under way as soon as it's carried, long before
 // Ready, which runs the exposure check in a unit, gets here.
-func (o *OS) usable(n int) node.Event {
+func (o *OS) usable(ctx context.Context, n int) node.Event {
 	for {
 		o.mu.Lock()
 		if len(o.installed) > 0 {
@@ -480,7 +505,7 @@ func (o *OS) usable(n int) node.Event {
 		}
 		select {
 		case <-done:
-		case <-o.ctx.Done():
+		case <-ctx.Done():
 			return nil
 		}
 	}
@@ -747,6 +772,43 @@ func (o *OS) watchConsole(last string, report func(node.Event)) {
 			failing = false
 		}
 	}
+}
+
+// watchFullDiskAccess reports whether a Mac's agent has Full Disk
+// Access whenever it changes from granted, asking every
+// FullDiskAccessEvery, until the OS stops, so a paused node shows that
+// it needs it, and stops once it has it (#463). It changes nothing
+// else: each slot's preparation still asks for itself (blocked).
+func (o *OS) watchFullDiskAccess(granted, failing bool, report func(node.Event)) {
+	tick := time.NewTicker(o.c.FullDiskAccessEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-tick.C:
+		case <-o.ctx.Done():
+			return
+		}
+		var now bool
+		if now, failing = o.fullDiskAccess(granted, failing); now != granted {
+			granted = now
+			report(node.FullDiskAccess{Granted: now})
+		}
+	}
+}
+
+// fullDiskAccess asks whether a Mac's agent has Full Disk Access, and
+// whether the question is failing. A question that fails says nothing
+// of it, as in blocked: it answers last, the answer before, and logs the
+// failure once until a question is answered.
+func (o *OS) fullDiskAccess(last, failing bool) (granted, stillFailing bool) {
+	granted, err := o.c.FullDiskAccess()
+	switch {
+	case err == nil:
+		return granted, false
+	case !failing && o.ctx.Err() == nil:
+		o.log.Warn("couldn't tell whether Silkpool has Full Disk Access", "err", scrubbed(err))
+	}
+	return last, true
 }
 
 func (o *OS) survey() {

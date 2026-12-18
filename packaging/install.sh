@@ -4,6 +4,7 @@
 #
 #   curl -fsSL https://github.com/meschoening/silkpool/releases/download/v<version>/install.sh | sudo sh
 #   curl -fsSL …/install.sh | sudo sh -s -- <enrollment code>
+#   curl -fsSL …/install.sh | sudo sh -s -- <enrollment code> --name <name>
 #   curl -fsSL …/install.sh | sudo sh -s -- --hub
 #
 # On Linux it downloads the release's .deb or .rpm for this machine,
@@ -11,8 +12,11 @@
 # apt-get, dnf or yum. With --hub it installs the Hub's package instead
 # of the node's. On macOS it downloads the release's .pkg, checks it the
 # same way, and installs it with installer; the Hub runs on Linux only.
-# Given an enrollment code, it then enrolls the machine. An upgrade is
-# the same command for the newer release, without a code.
+# Given an enrollment code, it then enrolls the machine, under the node
+# name given with --name, if one is: silkpool enroll checks the name, so
+# a name it refuses fails install.sh after the install, with enroll's
+# exit code. An upgrade is the same command for the newer release,
+# without a code.
 #
 # Everything runs from main, on the last lines, so a download cut short
 # runs nothing.
@@ -35,7 +39,7 @@ fail() {
 }
 
 usage() {
-	echo "usage: install.sh [<enrollment code> | --hub]"
+	echo "usage: install.sh [<enrollment code> [--name <name>] | --hub]"
 }
 
 # read_os_release prints ID, ID_LIKE, VERSION_ID and PRETTY_NAME from
@@ -141,6 +145,16 @@ check() {
 	[ "$got" = "$want" ] || fail "$1 doesn't match its SHA-256 in the release's SHA256SUMS, so it wasn't installed"
 }
 
+# enroll enrolls the machine with the binary silkpool, with the code,
+# under the name, if there's one.
+enroll() {
+	if [ -n "$name" ]; then
+		"$1" enroll "$code" "--name=$name" </dev/null
+	else
+		"$1" enroll "$code" </dev/null
+	fi
+}
+
 # install_linux installs the release's .deb or .rpm for this machine.
 install_linux() {
 	package=silkpool
@@ -195,7 +209,7 @@ EOF
 	echo "Installing $file with ${installer%% *}"
 	$installer "$tmp/$file" </dev/null
 	if [ -n "$code" ]; then
-		silkpool enroll "$code" </dev/null
+		enroll silkpool
 	fi
 }
 
@@ -227,15 +241,31 @@ install_macos() {
 	installer -pkg "$tmp/$pkg" -target / </dev/null
 	if [ -n "$code" ]; then
 		wait_for_agent || fail "Silkpool's service didn't start within 30 s, so this Mac isn't enrolled. Once it has, enroll it with: sudo silkpool enroll <code>"
-		"$mac_silkpool" enroll "$code" </dev/null
+		enroll "$mac_silkpool"
 	fi
 }
 
 main() {
-	hub='' code=''
-	for arg in "$@"; do
+	hub='' code='' name=''
+	while [ "$#" -gt 0 ]; do
+		arg=$1
+		shift
 		case "$arg" in
 		--hub) hub=1 ;;
+		--name | --name=*)
+			if [ "$arg" = --name ]; then
+				[ "$#" -gt 0 ] || set -- ''
+				arg=--name=$1
+				shift
+			fi
+			name=${arg#--name=}
+			# An empty name, as from a variable that isn't set, would
+			# enroll under the host name, which enroll does for no name.
+			if [ -z "$name" ]; then
+				usage >&2
+				exit 2
+			fi
+			;;
 		-h | --help)
 			usage
 			return 0
@@ -255,6 +285,12 @@ main() {
 	done
 	if [ -n "$hub" ] && [ -n "$code" ]; then
 		fail "the Hub isn't enrolled in anything, so --hub takes no enrollment code"
+	fi
+	if [ -n "$hub" ] && [ -n "$name" ]; then
+		fail "the Hub isn't enrolled in anything, so --hub takes no --name"
+	fi
+	if [ -n "$name" ] && [ -z "$code" ]; then
+		fail "--name names the node the machine enrolls as, so it needs an enrollment code"
 	fi
 	case "$version" in
 	@*) fail "this copy isn't from a release: download install.sh from one, at https://github.com/meschoening/silkpool/releases" ;;

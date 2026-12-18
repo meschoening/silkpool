@@ -125,9 +125,10 @@ type Node struct {
 	// LastKnown reports that the words come from the node's last report
 	// before the surface lost it, as the dashboard has them of a node
 	// that isn't connected: its glyph is the dashed ring, and the rest is
-	// greyed. Since is when it was lost.
+	// greyed. Lost says when it was lost, in the Hub's clock, which
+	// names its zone, or is "" if it never connected.
 	LastKnown bool
-	Since     time.Time
+	Lost      string
 	// Post is the path the node's forms post to: Post + "/dismiss" for a
 	// notice, Post + "/auto-resume" for auto-resume.
 	Post string

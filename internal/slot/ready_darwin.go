@@ -25,6 +25,7 @@ const SurveyEvery = 24 * time.Hour
 // exposure check (Check). Any failure but a hit is SlotCantStart: the
 // slot can't be vouched for.
 func (s *Slots) Ready(ctx context.Context, n int) node.Event {
+	startStep(ctx, StepFolders)
 	err := s.notDesktop(n)
 	if err == nil {
 		err = s.prepare(ctx, n)
@@ -34,6 +35,7 @@ func (s *Slots) Ready(ctx context.Context, n int) node.Event {
 		a, err = s.Account(ctx)
 	}
 	if err == nil {
+		startStep(ctx, StepSurvey)
 		err = s.surveyed(ctx, a)
 	}
 	if err == nil {
@@ -43,6 +45,7 @@ func (s *Slots) Ready(ctx context.Context, n int) node.Event {
 		err = s.cacheReady(ctx, n)
 	}
 	if err == nil {
+		startStep(ctx, StepExposure)
 		err = s.Check(ctx, a)
 	}
 	var exposed *Exposed

@@ -115,10 +115,14 @@ func (v View) until(a availability.Node) string {
 func (v View) Lead() string {
 	n := v.Node
 	running, cancelling := v.jobs()
-	listening := 0
+	listening, retiring := 0, 0
 	for _, s := range n.Slots {
-		if s.Phase == node.Hosting && s.Runner.Listening && s.Runner.Job == "" && s.Runner.Retirement == node.NotRetiring {
+		switch r := s.Runner; {
+		case s.Phase != node.Hosting || !r.Listening || r.Job != "":
+		case r.Retirement == node.NotRetiring:
 			listening++
+		default:
+			retiring++
 		}
 	}
 	limit := n.Availability.SlotLimit
@@ -128,6 +132,11 @@ func (v View) Lead() string {
 	}
 	switch v.Shown() {
 	case node.Available:
+		if listening == 0 {
+			// Every runner listening is being retired, as while a slot
+			// waits for every slot to be idle.
+			return fmt.Sprintf("Retiring %s.", plural(retiring, "idle runner"))
+		}
 		if limit > 1 && listening < limit {
 			return fmt.Sprintf("Ready for jobs on %d of %d slots.", listening, limit)
 		}
@@ -192,6 +201,9 @@ func (v View) Details() []string {
 		if n.IntentSet.What == nil && !n.Removal.Started {
 			lines = append(lines, "Newly enrolled. Check auto-resume and the slot limit first.")
 		}
+	}
+	if w := v.Waits(); w != "" {
+		lines = append(lines, w)
 	}
 	return lines
 }
@@ -296,6 +308,7 @@ var reasonDetails = map[node.Reason]string{
 	node.WrongNodeKey:         "The Hub holds a different key for this node.",
 	node.SmartAppControlOn:    "It blocks GitHub's runner application. " + turnOffSmartAppControl,
 	node.NoFullDiskAccess:     FullDiskAccess,
+	node.PreparationStuck:     fmt.Sprintf("A step of the slot's preparation worked for %d minutes without finishing, so Silkpool stopped it and tries again.", int(node.PrepareWithin/time.Minute)),
 }
 
 // refused is the second line of a runner GitHub refused to delete
@@ -364,6 +377,15 @@ func (v View) row(s node.Slot, wanted bool) Row {
 		}
 	}
 	closing := s.Number > n.Availability.SlotLimit && n.Availability.Intent == availability.OnDuty
+	if w := s.Wait; s.Phase == node.Preparing && w.For != 0 {
+		row.Right = Duration(v.Clock.Now.Sub(w.Since))
+		if on := w.On &^ node.SlotsOf(s.Number); on != 0 {
+			row.Main, row.Sub = "Waiting "+v.waitsFor(on), waitThen(w.For)
+		} else {
+			row.Main, row.Sub = "Waiting "+waitsWhile(w.For), "Every slot is idle"
+		}
+		return row
+	}
 	switch s.Phase {
 	case node.Hosting:
 		switch {
@@ -479,6 +501,11 @@ func (v View) Notices() []NoticeText {
 			t = v.question(x)
 		case node.NoticeDesktopLeftovers:
 			t = v.leftovers(x)
+		case node.NoticeFullDiskAccess:
+			// The same words as the Degraded reason it becomes on duty.
+			t.Text = Sentence(node.NoFullDiskAccess.String()) + " " + FullDiskAccess
+			t.Clears = "Clears when Silkpool has Full Disk Access, or when the node is resumed and its slots show the reason themselves."
+			t.Amber = true
 		default:
 			t.Text = Sentence(x.Detail)
 		}

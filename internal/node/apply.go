@@ -121,7 +121,7 @@ func (a *applying) record(e Event) {
 	case InstallFailed:
 		a.installFailed(e.Version, e.Reason)
 	case Started:
-		a.n.Connected, a.n.Machine, a.n.Console = false, e.Machine, e.Console
+		a.n.Connected, a.n.Machine, a.n.Console, a.n.NoFullDiskAccess = false, e.Machine, e.Console, e.NoFullDiskAccess
 		a.foundInstalls(e.Installs)
 		a.started(e.Alive)
 		a.answersAgain()
@@ -140,12 +140,19 @@ func (a *applying) record(e Event) {
 		a.stopLost(e.Runners)
 	case Console:
 		a.n.Console = e.Account
+	case FullDiskAccess:
+		a.n.NoFullDiskAccess = !e.Granted
 	case DesktopLeftovers:
 		a.desktopLeftovers(e)
+	case SlotWaiting:
+		a.waiting(e)
 	case Prepared:
 		// A preparation outlives a pause, so its result decides the slot
 		// and no second one starts beside it.
 		s := a.slot(e.Slot, Preparing)
+		if s != nil {
+			s.Wait = Wait{}
+		}
 		switch {
 		case s == nil:
 		case !a.n.wants(*s):
@@ -157,6 +164,10 @@ func (a *applying) record(e Event) {
 		case a.n.Unlisted:
 			s.Phase = Free
 			a.unlisted(s)
+		case a.n.waits():
+			// No slot gets a runner while another waits for every slot to
+			// be idle: it's prepared again, and joins the wait (#492).
+			s.Phase = Free
 		case a.n.Installed == "" && a.n.Discarded:
 			// The agent prepared it from the install the node discarded, as
 			// it waited for that one, so no runner could start in it. While
@@ -306,14 +317,15 @@ func (a *applying) reset(s *Slot) {
 
 func (a *applying) granted(e Granted) {
 	s := a.slot(e.Slot, Requesting)
-	if s == nil || !a.n.wants(*s) || len(a.n.Authorized) == 0 || s.Desktop != a.n.desktopOf(s.Number) || e.Desktop != (s.Desktop != "") {
+	if s == nil || !a.n.wants(*s) || a.n.waits() || len(a.n.Authorized) == 0 || s.Desktop != a.n.desktopOf(s.Number) || e.Desktop != (s.Desktop != "") {
 		// Never started, the registration can't take a job, so the slot
 		// needn't wait for its deletion. The Hub sends its settings before
 		// any grant, so a grant with no list means it has none to send. A
 		// grant for another mode than the node's now, or with another
 		// label than the slot asked for, as from a Hub that doesn't know
 		// desktop runners, is never started as the desktop account (ADR
-		// 0022).
+		// 0022). While a slot waits for every slot to be idle, no runner
+		// starts: the slot is prepared again, and joins the wait.
 		if s != nil {
 			s.Phase = Free
 			switch {
@@ -507,6 +519,12 @@ func (a *applying) settle() {
 	for len(n.Slots) < limit {
 		n.Slots = append(n.Slots, Slot{Number: len(n.Slots) + 1})
 	}
+	// A wait lasts only while its slot is being prepared.
+	for i := range n.Slots {
+		if n.Slots[i].Phase != Preparing {
+			n.Slots[i].Wait = Wait{}
+		}
+	}
 	for i := len(n.Slots) - 1; i >= 0; i-- {
 		a.settleSlot(&n.Slots[i])
 	}
@@ -532,6 +550,10 @@ func (a *applying) settleSlot(s *Slot) {
 			if s.Failure.Detail != NoListDetail {
 				a.unlisted(s)
 			}
+		case a.n.waits() && a.n.desktopOf(s.Number) != "":
+			// The desktop slot's preparation, as another account, doesn't
+			// join a wait for every slot to be idle: it's prepared once the
+			// wait has ended.
 		case !a.now.Before(s.Failure.RetryAt):
 			s.Phase, s.Desktop = Preparing, a.n.desktopOf(s.Number)
 			a.emit(PrepareSlot{Slot: s.Number, Desktop: s.Desktop})
@@ -551,7 +573,9 @@ func (a *applying) settleSlot(s *Slot) {
 	}
 
 	switch {
-	case !wanted:
+	case !wanted, s.Wait.For != 0:
+		// A wait is expected, and ends by itself: it isn't time without a
+		// runner, and never makes the slot Degraded.
 		s.RunnerlessSince = time.Time{}
 	case s.serving():
 		s.RunnerlessSince, s.Failure = time.Time{}, Failure{}
@@ -563,7 +587,8 @@ func (a *applying) settleSlot(s *Slot) {
 }
 
 // settleRunner retires s's runner if it isn't wanted, if it's late and
-// due for another attempt, or if it's idle on an install new runners no
+// due for another attempt, or if it's idle while a slot waits for every
+// slot to be idle (#492), or on an install new runners no
 // longer start from, or with or without a container engine while new
 // runners start otherwise (#380), or with no job-started hook, as an
 // older agent started it, or by another version of the agent than the
@@ -573,7 +598,7 @@ func (a *applying) settleSlot(s *Slot) {
 // and acts on its deadlines.
 func (a *applying) settleRunner(s *Slot, wanted bool) {
 	r := &s.Runner
-	outdated := a.n.outdated(*r) || r.Containers != a.n.Availability.Cache.Containers || a.n.Unlisted || !r.Hooked || r.Agent != a.n.Machine.Agent || r.Desktop != a.n.desktopOf(s.Number)
+	outdated := a.n.outdated(*r) || r.Containers != a.n.Availability.Cache.Containers || a.n.Unlisted || !r.Hooked || r.Agent != a.n.Machine.Agent || r.Desktop != a.n.desktopOf(s.Number) || a.n.waits()
 	if r.Retirement == Retiring && !r.RetireAt.IsZero() && wanted && !outdated && (r.Listening || !r.Late) {
 		// The Hub didn't answer, and the runner is wanted again: the
 		// drain is cancelled.
