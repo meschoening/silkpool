@@ -152,6 +152,12 @@ type Node struct {
 	// surface can say who set the intent and when. It's zero until a
 	// command changes the intent after enrollment.
 	IntentSet Entry
+	// RemoteDesktopOn is the outbox entry of the applied command that
+	// last turned desktop jobs on, from off, from anywhere but the node
+	// itself, such as the dashboard (ADR 0026). The tray posts a
+	// notification of it. It's kept, through an off from anywhere else,
+	// until a desktop command at the node itself, and is zero otherwise.
+	RemoteDesktopOn Entry
 }
 
 // New returns a newly enrolled node: Paused indefinitely, as

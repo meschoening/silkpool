@@ -185,10 +185,10 @@ func (t Target) Scope() node.Scope { return node.Scope{Owner: t.GitHub.Owner, Re
 // An Event is something the Hub applies: a pool.Event, a
 // registration.Event, a runnerapp.Event, or one of this package's own.
 //
-// The pool's Started, Tick, Connected, Disconnected, Reported and
-// TargetLost reach the registration records too, and its Started and
-// Tick the runner versions, so the Hub applies those and never the other
-// cores' own. A Connected reaches the records only if the pool accepts
+// The pool's Started, Tick, Connected, Disconnected, Reported,
+// TargetLost and TargetRefused reach the registration records too, and
+// its Started and Tick the runner versions, so the Hub applies those and
+// never the other cores' own. A Connected reaches the records only if the pool accepts
 // it, and a Confirmed, which makes the node a tombstone and so ends its
 // connection, reaches them as Disconnected.
 //

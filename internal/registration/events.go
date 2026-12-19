@@ -94,6 +94,12 @@ type Deleted struct {
 // installation is gone or suspended.
 type TargetLost struct{ Target string }
 
+// TargetRefused reports that a target may serve a public repository, so
+// the Hub refuses it (package pool's TargetRefused). Its runners stop
+// as a lost target's do, though the Hub could still delete them, and no
+// stranded job is looked for or cancelled there.
+type TargetRefused struct{ Target string }
+
 // Removing tells the Hub that a node's removal has started, whether or
 // not it's connected. The Hub mints nothing more for it, and deletes
 // every registration it has, DELETE first: a 204 stops the runner, and a
@@ -114,11 +120,15 @@ type Listing struct {
 }
 
 // JobFound reports the job GitHub shows in progress on a stale record's
-// runner, as FindJob asked: its run, and its ID.
+// runner, as FindJob asked: its run, and its ID. Run's repository is
+// scrubbed (package secret), for showing; Repository is the same
+// repository as GitHub names it, owner/name, which the cancel's requests
+// use, and is never shown.
 type JobFound struct {
-	Runner string
-	Run    node.Run
-	Job    int64
+	Runner     string
+	Run        node.Run
+	Repository string
+	Job        int64
 }
 
 // JobNotFound reports that GitHub shows no job in progress on a stale
@@ -165,6 +175,7 @@ func (RetireRequested) event() {}
 func (RunnersOutdated) event() {}
 func (Deleted) event()         {}
 func (TargetLost) event()      {}
+func (TargetRefused) event()   {}
 func (Removing) event()        {}
 func (Listed) event()          {}
 func (JobFound) event()        {}
@@ -226,8 +237,9 @@ type Retired struct {
 }
 
 // StopLostRunners sends a node "stop a lost target's runners": the
-// runners it may host whose target is lost, which the Hub can't delete.
-// The node stops them itself.
+// runners it may host whose target is lost, which the Hub can't delete,
+// or refused, which the Hub doesn't serve. The node stops them itself,
+// busy or not.
 type StopLostRunners struct {
 	Node    string
 	Runners []string
@@ -245,14 +257,17 @@ type FindJob struct {
 
 // CancelRun asks the Hub to read job Job afresh, and if GitHub still
 // shows it in progress on runner ID, to cancel its run with a plain
-// cancel, then to apply CancelAnswered, with Node and Run.
+// cancel, then to apply CancelAnswered, with Node and Run. Its requests
+// name the run's repository as Repository, as GitHub named it: Run's
+// is scrubbed, for showing.
 type CancelRun struct {
-	Node   string
-	Runner string
-	ID     int64
-	Target string
-	Run    node.Run
-	Job    int64
+	Node       string
+	Runner     string
+	ID         int64
+	Target     string
+	Run        node.Run
+	Repository string
+	Job        int64
 }
 
 // RunCancelled asks the Hub to write in its history, about Node, that

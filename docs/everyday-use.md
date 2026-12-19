@@ -187,6 +187,19 @@ A node whose Hub sends it no list takes no jobs, and shows Degraded with "Agent 
 
 The check is of who started a job, not of what it runs: a compromised dependency in a listed user's own code still runs as theirs.
 
+## A target that turns public
+
+Silkpool never serves a public repository: a job there could come from anyone's fork. The Hub won't add a public repository as a target, or a runner group that allows public repositories, and it checks its targets again every minute. When a repository target turns public, or an organization target's runner group is set to **Allow public repositories**, the Hub **refuses** that target at its next check:
+
+- **Its runners stop at once, idle and busy.** A job that was running when the target turned public may be a fork's, so it isn't allowed to finish. The Hub can't tell GitHub why it stopped, so GitHub keeps such a job in progress until its own timeout, and then fails it: cancel it on GitHub if you don't want to wait.
+- **No new runner is registered there.** A node's slots that use the target show "GitHub refused the registration" and wait.
+- **The Hub doesn't read its waiting jobs,** and the dashboard's **Targets** page says so.
+- **Targets says why,** beside the target: "Refused since 9:41 AM: its repository is public, and Silkpool never serves a public repository." `sudo silkpool-hub target list` says the same, on its `Refused` line. The Hub writes it in its history, under Settings, and logs it, naming the runner group for an organization target.
+
+To have it served again, **make the repository private again**, or **turn off Allow public repositories** for the runner group in the organization's settings. At its next check, within a minute, the Hub serves the target again, writes that in its history, and the nodes get new runners. Nothing else needs doing. If you meant to make it public, remove the target instead, on Targets or with `sudo silkpool-hub target remove`, once no node uses it.
+
+A target the Hub can no longer see at all, because its repository left the App's installation, is **lost** rather than refused, and its runners stop the same way until the App covers it again.
+
 ## Move it to another Hub
 
 A node belongs to one Hub. To move it to another, remove it from its Hub, then enroll it in the new one with a code from the new Hub's **Add node** page, or from `sudo silkpool-hub code new` on its machine. Silkpool stays installed. On Linux and macOS:
@@ -219,7 +232,7 @@ The removal also wipes the node's own settings, so it comes back with a new node
 - **auto-resume off,** at 8:00 AM every day, in the machine's own time zone, as [Auto-resume](#auto-resume) says, whatever zone it had.
 - **no budget,** on Windows and Linux.
 - **the cache off,** its folder deleted with everything in it, and, on Linux, containers off.
-- **desktop jobs off,** on a Mac, which only the Mac itself can turn on again.
+- **desktop jobs off, with no desktop account,** on a Mac, so they're set up again at the Mac itself, with `silkpool desktop on`.
 - **no notices.**
 
 The removal deletes the runner application's installs too, so the node downloads it again once the new Hub tells it which version. Set what you need again, as the sections above and the install pages say, before you resume it.
@@ -240,7 +253,7 @@ These are all the `silkpool` commands, as `silkpool help` gives them on Linux an
 | `silkpool budget [--memory\|--cpus\|--none]` | Show or change the memory and CPU its slots may use. |
 | `silkpool cache [on\|off\|empty] [flags]` | Show or change the cache folder jobs keep between them. |
 | `silkpool containers [on\|off] [flags]` | Show or change whether jobs may run containers (Linux). |
-| `silkpool desktop [on\|off\|auto] [flags]` | Show or change desktop jobs, which open windows as you (macOS), or approve or deny one. |
+| `silkpool desktop [on\|off\|forget\|auto]` | Show or change desktop jobs, which open windows as you (macOS), or approve or deny one. |
 | `silkpool enroll <code> [--name <name>]` | Enroll this machine in a Hub. Needs sudo. |
 | `silkpool remove [--force] [--yes] [--json]` | Remove this machine from its Hub. Needs sudo. |
 | `silkpool set-hub-url <url> [--json]` | Point this node at its Hub's new URL. Needs sudo. |

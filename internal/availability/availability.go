@@ -289,7 +289,7 @@ func (n Node) apply(e Event, now time.Time) (Node, error) {
 			return n, err
 		}
 		n.Cache = c
-	case SetDesktop, SetDesktopAuto:
+	case SetDesktop, SetDesktopAuto, ForgetDesktop:
 		d, err := n.Desktop.apply(e, n.Revision)
 		if err != nil {
 			return n, err

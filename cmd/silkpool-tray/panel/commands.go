@@ -129,10 +129,14 @@ func (p *Panel) answerJob(w http.ResponseWriter, r *http.Request) {
 
 // desktop turns desktop jobs on, as whoever is signed in at the console,
 // which is the tray's own account, based on the revision the panel
-// showed, or off, which always applies (ADR 0022).
+// showed, which names it the desktop account, or off, which always
+// applies, and says what that leaves (ADR 0026).
 func (p *Panel) desktop(w http.ResponseWriter, r *http.Request) {
 	if r.PostFormValue("on") == "" {
-		p.sendCommand(w, r, availability.SetDesktop{})
+		p.deliverSaying(w, r, func(ctx context.Context) (control.Reply, error) {
+			return p.send.Command(ctx, availability.SetDesktop{})
+		},
+			func(r control.Reply) string { return wording.TrayDesktopOffLeaves(r.Settings.Desktop.Account) })
 		return
 	}
 	p.mu.Lock()
@@ -158,6 +162,22 @@ func (p *Panel) desktopAuto(w http.ResponseWriter, r *http.Request) {
 	p.sendCommand(w, r, e)
 }
 
+// desktopForget forgets the desktop account the panel showed, which
+// turns desktop jobs off, and leaves nothing the Hub can turn on again
+// (ADR 0026). Another account since is refused as stale, so the button
+// never forgets one it didn't name.
+func (p *Panel) desktopForget(w http.ResponseWriter, r *http.Request) {
+	account := r.PostFormValue("account")
+	if account == "" {
+		http.Error(w, "Forget names the desktop account the panel showed.", http.StatusBadRequest)
+		return
+	}
+	p.deliverSaying(w, r, func(ctx context.Context) (control.Reply, error) {
+		return p.send.Command(ctx, availability.ForgetDesktop{Account: account})
+	},
+		func(control.Reply) string { return wording.DesktopForgotten })
+}
+
 // revision is the node's revision the form was read at.
 func revision(r *http.Request) int64 {
 	v, _ := strconv.ParseInt(r.PostFormValue("revision"), 10, 64)
@@ -174,6 +194,13 @@ func (p *Panel) sendCommand(w http.ResponseWriter, r *http.Request, e availabili
 // isn't enrolled, and answers with the panel, saying what came of the
 // command if it didn't apply.
 func (p *Panel) deliver(w http.ResponseWriter, r *http.Request, do func(context.Context) (control.Reply, error)) {
+	p.deliverSaying(w, r, do, nil)
+}
+
+// deliverSaying is deliver, but once the command applies, the panel says
+// what applied gives, from the reply, whose settings are the node's as
+// it applied the command, if anything.
+func (p *Panel) deliverSaying(w http.ResponseWriter, r *http.Request, do func(context.Context) (control.Reply, error), applied func(control.Reply) string) {
 	p.mu.Lock()
 	ready, v := p.have && p.instead() == nil, wording.View{Name: p.name()}
 	p.mu.Unlock()
@@ -182,7 +209,11 @@ func (p *Panel) deliver(w http.ResponseWriter, r *http.Request, do func(context.
 		reply, err := do(ctx)
 		cancel()
 		p.mu.Lock()
-		p.say(outcome(v, reply, err))
+		said := outcome(v, reply, err)
+		if err == nil && reply.Refused == nil && applied != nil {
+			said = applied(reply)
+		}
+		p.say(said)
 		p.mu.Unlock()
 	}
 	p.answer(w)

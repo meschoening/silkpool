@@ -83,6 +83,12 @@ func (a *applying) apply(e Event) {
 	case TargetRegained:
 		a.targetRegained(e.Target)
 		return
+	case TargetRefused:
+		a.targetRefused(e)
+		return
+	case TargetServed:
+		a.targetServed(e.Target)
+		return
 	}
 	n := a.find(e)
 	if n == nil {
@@ -112,7 +118,7 @@ func (a *applying) apply(e Event) {
 				a.emit(ChangeRefused{Reason: node.ErrNoBudget})
 				break
 			}
-			if desktopOn(c.Event) {
+			if nodeOnly(c.Event) {
 				a.emit(ChangeRefused{Reason: node.ErrDesktopNotLocal})
 				break
 			}
@@ -251,15 +257,17 @@ func (a *applying) unconfirm(n *Node) {
 // refuses a budget on a Mac.
 func (n Node) mac() bool { return n.Platform == runnerapp.OSXARM64 }
 
-// desktopOn reports whether e turns desktop jobs, or running them
-// without asking, on, which only the node itself may do (ADR 0022). The
-// Hub never sends it: the node would refuse it anyway.
-func desktopOn(e availability.Event) bool {
+// nodeOnly reports whether e turns running desktop jobs without asking
+// on, or forgets the desktop account, which only the node itself may do
+// (ADR 0026). The Hub never sends it: the node would refuse it anyway.
+// Turning desktop jobs on it sends, which the node does as its desktop
+// account, whatever account e names.
+func nodeOnly(e availability.Event) bool {
 	switch e := e.(type) {
-	case availability.SetDesktop:
-		return e.On
 	case availability.SetDesktopAuto:
 		return e.On
+	case availability.ForgetDesktop:
+		return true
 	}
 	return false
 }

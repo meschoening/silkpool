@@ -11,15 +11,19 @@ import (
 
 // Desktop jobs are from "Let a Mac node offer slots in a signed-in
 // desktop session, for jobs that open windows" (#382), recorded as ADR
-// 0022. They're turned on only at the node itself, which the CLI is:
-// the node refuses turning them, or running them without asking, on from
-// the Hub. An administrator may turn them on as their own account; any
-// other account needs root, which the control channel checks.
+// 0022, and set up only at the node itself, which the CLI is (ADR
+// 0026): turning them on here names the desktop account, which the Hub
+// may then turn them on and off as, and forget forgets it. The node
+// refuses naming or forgetting the account, or running desktop jobs
+// without asking, from the Hub. An administrator may turn them on as
+// their own account; any other account needs root, which the control
+// channel checks.
 
 // desktopUsage is every form of desktop.
 const desktopUsage = `silkpool desktop [--json]
        silkpool desktop on [--account <name>] [--revision N] [--json]
        silkpool desktop off [--json]
+       silkpool desktop forget [--json]
        silkpool desktop auto on [--revision N] [--json]
        silkpool desktop auto off [--json]
        silkpool desktop approve [--json]
@@ -43,6 +47,8 @@ func runDesktop(ctx context.Context, s *session, args []string) int {
 			return desktopOn(ctx, s, args[1:])
 		case "off":
 			return desktopSet(ctx, s, "off", "silkpool desktop off [--json]", args[1:], func(int64) availability.Event { return availability.SetDesktop{} })
+		case "forget":
+			return desktopSet(ctx, s, "forget", "silkpool desktop forget [--json]", args[1:], func(int64) availability.Event { return availability.ForgetDesktop{} })
 		case "auto":
 			if len(args) > 1 && args[1] == "on" {
 				return desktopSet(ctx, s, "auto on", "silkpool desktop auto on [--revision N] [--json]", args[2:], func(b int64) availability.Event {
@@ -120,16 +126,36 @@ func desktopSet(ctx context.Context, s *session, form, usage string, args []stri
 }
 
 // desktopCommand sends e, and once it applies, prints the Desktop jobs
-// line as the node now reads.
+// line as the reply leaves them, and, for turning them off, what that
+// leaves: the desktop account, which the Hub can turn them on again as,
+// and how to forget it (ADR 0026), or, for forget, what that did.
 func (s *session) desktopCommand(ctx context.Context, r read, e availability.Event, given bool) int {
-	if _, _, code := s.command(ctx, r, e, given); code != ExitOK || s.json {
+	_, left, code := s.command(ctx, r, e, given)
+	if code != ExitOK || s.json {
 		return code
 	}
-	after, code := s.readStatus(ctx)
-	if code != ExitOK {
-		return code
+	// The settings come from the reply, which says what the command left:
+	// a later read could find another change first. Who's signed in at
+	// the console comes from a read after it, as the slot waits on it
+	// now; if that read fails once the command has applied, the words
+	// leave the console out rather than guess.
+	v := r.view
+	v.Node.Availability = left
+	v.Node.Console = left.Desktop.Account
+	if st, err := s.client.Status(ctx); err == nil {
+		if now, err := decode(st); err == nil {
+			v.Node.Console = now.node.Console
+		}
 	}
-	fmt.Fprintln(s.env.Stdout, after.view.Desktop())
+	fmt.Fprintln(s.env.Stdout, v.Desktop())
+	switch e := e.(type) {
+	case availability.SetDesktop:
+		if line := wording.DesktopOffLeaves(left.Desktop.Account); !e.On && line != "" {
+			fmt.Fprintln(s.env.Stdout, line)
+		}
+	case availability.ForgetDesktop:
+		fmt.Fprintln(s.env.Stdout, wording.DesktopForgotten)
+	}
 	return ExitOK
 }
 

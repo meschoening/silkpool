@@ -97,7 +97,7 @@ func (e Entry) Filter() Filter {
 		return FilterProblems
 	case ConnectionGap, HubStarted, SignedIn, SignInRefused:
 		return FilterConnections
-	case Enrollment, Tombstoned, LostTarget, RegainedTarget, RunnerVersionChanged,
+	case Enrollment, Tombstoned, LostTarget, RegainedTarget, RefusedTarget, ServedTarget, RunnerVersionChanged,
 		CodeMade, CodeRevoked, AddedTarget, RemovedTarget, Renamed, Retargeted,
 		LabelsChanged, PoolLabelChanged, GitHubConnectionAdded, AuthorizedUsersSet, KeepHistoryChanged:
 		return FilterSettings
@@ -244,6 +244,18 @@ type LostTarget struct{ Target string }
 
 // RegainedTarget records that the Hub can see Target on GitHub again.
 type RegainedTarget struct{ Target string }
+
+// RefusedTarget records that Target became a refused target, for
+// Reason: it may serve a public repository, so the Hub stopped serving
+// it. The Hub finds it, so the Hub is its origin.
+type RefusedTarget struct {
+	Target string
+	Reason Refusal
+}
+
+// ServedTarget records that the Hub serves Target again, after refusing
+// it.
+type ServedTarget struct{ Target string }
 
 // StrandedRunCancelled records that the Hub cancelled Run, whose job was
 // still running on GitHub registration.StrandedAfter after Runner had

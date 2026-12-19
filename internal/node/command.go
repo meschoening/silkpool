@@ -90,10 +90,11 @@ var (
 type replying struct {
 	Reply
 	// origin and event are the command's, once availability applies it,
-	// for the outbox, and cancelled names the jobs an Emergency stop
-	// cancelled.
+	// for the outbox, local reports that it's the node's own (Command.Local),
+	// and cancelled names the jobs an Emergency stop cancelled.
 	origin    Origin
 	event     availability.Event
+	local     bool
 	cancelled []CancelledJob
 }
 
@@ -182,11 +183,14 @@ func (a *applying) command(e Command) availability.Event {
 		a.replying.Refused = ErrContainersNeedCache
 	case setsContainers && containers.On && !a.n.Machine.Crun:
 		a.replying.Refused = ErrNoCrun
-	case a.n.checkDesktop(e) != nil:
-		a.replying.Refused = a.n.checkDesktop(e)
 	default:
-		a.replying.origin, a.replying.event = e.Origin, e.Event
-		return e.Event
+		ev, err := a.n.desktopEvent(e)
+		if err != nil {
+			a.replying.Refused = err
+			break
+		}
+		a.replying.origin, a.replying.event, a.replying.local = e.Origin, ev, e.Local
+		return ev
 	}
 	return availability.Tick{}
 }
@@ -211,6 +215,7 @@ func (a *applying) reply() {
 			c.Budget = a.n.Availability.Budget
 		}
 		a.happened(c)
+		a.desktopTurnedOn(r.local)
 		_, stop := r.event.(availability.EmergencyStop)
 		now := a.n.Availability
 		if stop || now.Intent != a.prior.Intent || !now.ResumeAt.Equal(a.prior.ResumeAt) {

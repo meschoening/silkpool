@@ -31,6 +31,7 @@ package pool
 
 import (
 	"crypto/sha256"
+	"fmt"
 	"slices"
 	"time"
 
@@ -88,10 +89,41 @@ type Target struct {
 	// Lost is when the target became a lost target, or zero while the Hub
 	// can see it on GitHub.
 	Lost time.Time
+	// Refused is when the target became a refused target, or zero while
+	// the Hub serves it, and RefusedFor why. A target can be both lost
+	// and refused, and the Hub serves it only once it's neither.
+	Refused    time.Time
+	RefusedFor Refusal
 	// Authorized is the list of authorized users of the target's GitHub
 	// connection (ADR 0021), which its nodes enforce, or nil if it has
 	// none. The Hub's store keeps it, with the connection.
 	Authorized []string
+}
+
+// Served reports whether the Hub serves t: it's neither lost nor
+// refused.
+func (t Target) Served() bool { return t.Lost.IsZero() && t.Refused.IsZero() }
+
+// A Refusal is why the Hub refuses a target: it may serve a public
+// repository, which Silkpool never serves.
+type Refusal int
+
+const (
+	// RepositoryPublic: a repository target's repository is public.
+	RepositoryPublic Refusal = iota + 1
+	// GroupAllowsPublic: an organization target's runner group allows
+	// public repositories.
+	GroupAllowsPublic
+)
+
+func (r Refusal) String() string {
+	switch r {
+	case RepositoryPublic:
+		return "repository public"
+	case GroupAllowsPublic:
+		return "runner group allows public repositories"
+	}
+	return fmt.Sprintf("Refusal(%d)", int(r))
 }
 
 // A SlotTarget gives some of a node's slots a target other than the

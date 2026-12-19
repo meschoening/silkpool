@@ -61,9 +61,9 @@ type Reported struct {
 // to a desktop job's question. It's sent only to a connected node, and
 // otherwise refused with "Not connected: not sent". Nothing is queued. A
 // budget for a Mac is refused with ChangeRefused and node.ErrNoBudget,
-// since a Mac has none, and turning desktop jobs, or running them
-// without asking, on with node.ErrDesktopNotLocal, since only the node
-// itself may (ADR 0022).
+// since a Mac has none, and turning running desktop jobs without asking
+// on, or forgetting the desktop account, with node.ErrDesktopNotLocal,
+// since only the node itself may (ADR 0026).
 type Issued struct {
 	Node    string
 	Command node.Event
@@ -138,6 +138,20 @@ type TargetLost struct{ Target string }
 // TargetRegained reports that the Hub can see Target on GitHub again
 // after losing it.
 type TargetRegained struct{ Target string }
+
+// TargetRefused reports that Target may serve a public repository, as
+// the Hub's check of its targets finds it, for Reason: Silkpool never
+// serves one, so the Hub refuses the target until TargetServed. The
+// Hub's registration records hear of it too. Lost and regained leave a
+// refusal as it is, and it leaves them.
+type TargetRefused struct {
+	Target string
+	Reason Refusal
+}
+
+// TargetServed reports that a refused target may no longer serve a
+// public repository, so the Hub serves it again.
+type TargetServed struct{ Target string }
 
 // MakeCode makes an enrollment code, from "Add node" in the dashboard or
 // the Hub's CLI, whose origin is Origin. The caller draws its ID and its
@@ -237,6 +251,8 @@ func (DropTarget) event()       {}
 func (Authorize) event()        {}
 func (TargetLost) event()       {}
 func (TargetRegained) event()   {}
+func (TargetRefused) event()    {}
+func (TargetServed) event()     {}
 func (MakeCode) event()         {}
 func (RevokeCode) event()       {}
 func (Enroll) event()           {}

@@ -37,6 +37,8 @@ type Node struct {
 	Outbox        []Entry      `json:"outbox,omitempty"`
 	Seq           int64        `json:"seq,omitempty"`
 	IntentSet     *Entry       `json:"intent_set,omitempty"`
+	// RemoteDesktopOn is node.Node's, while it's set (ADR 0026).
+	RemoteDesktopOn *Entry `json:"remote_desktop_on,omitempty"`
 }
 
 // Availability is an availability.Node's stored form. Its zone is an
@@ -376,6 +378,7 @@ const (
 	setContainers     = "set-containers"
 	setDesktop        = "set-desktop"
 	setDesktopAuto    = "set-desktop-auto"
+	forgetDesktop     = "forget-desktop"
 )
 
 // FromNode returns n's stored form.
@@ -424,6 +427,10 @@ func FromNode(n node.Node) (Node, error) {
 		set := e.entry(n.IntentSet)
 		s.IntentSet = &set
 	}
+	if n.RemoteDesktopOn.What != nil {
+		on := e.entry(n.RemoteDesktopOn)
+		s.RemoteDesktopOn = &on
+	}
 	return s, e.err
 }
 
@@ -471,6 +478,9 @@ func (s Node) ToNode() (node.Node, error) {
 	}
 	if s.IntentSet != nil {
 		n.IntentSet = d.entry(*s.IntentSet)
+	}
+	if s.RemoteDesktopOn != nil {
+		n.RemoteDesktopOn = d.entry(*s.RemoteDesktopOn)
 	}
 	return n, d.err
 }
@@ -726,6 +736,8 @@ func (e *encoder) event(ev availability.Event) *Event {
 		return &Event{Kind: setDesktop, Base: ev.Base, On: ev.On, Account: ev.Account}
 	case availability.SetDesktopAuto:
 		return &Event{Kind: setDesktopAuto, Base: ev.Base, On: ev.On}
+	case availability.ForgetDesktop:
+		return &Event{Kind: forgetDesktop, Account: ev.Account}
 	case availability.SetBudget:
 		s := &Event{Kind: setBudget, Base: ev.Base}
 		if ev.SetMemory {
@@ -948,6 +960,8 @@ func (d *decoder) event(s *Event) availability.Event {
 		return availability.SetDesktop{Base: s.Base, On: s.On, Account: s.Account}
 	case setDesktopAuto:
 		return availability.SetDesktopAuto{Base: s.Base, On: s.On}
+	case forgetDesktop:
+		return availability.ForgetDesktop{Account: s.Account}
 	case setBudget:
 		e := availability.SetBudget{Base: s.Base}
 		if s.Memory != nil {

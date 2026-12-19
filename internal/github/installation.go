@@ -109,13 +109,35 @@ func Lost(t Target, repos []Repository, err error) bool {
 	if t.IsOrganization() {
 		return false
 	}
+	_, listed := listing(t, repos)
+	return !listed
+}
+
+// listing returns t's repository in repos, matched by RepoID when it's
+// set and otherwise by name, ignoring case, and whether repos holds it.
+func listing(t Target, repos []Repository) (Repository, bool) {
 	for _, r := range repos {
 		if t.RepoID != 0 && r.ID == t.RepoID ||
 			t.RepoID == 0 && strings.EqualFold(r.FullName(), t.Owner+"/"+t.Repo) {
-			return false
+			return r, true
 		}
 	}
-	return true
+	return Repository{}, false
+}
+
+// Public reports whether the answer of Repositories, repos and err,
+// shows t's repository public, so the Hub refuses t, and whether it
+// shows t's repository at all (known), matched as Lost matches it. A
+// failed list, or one that doesn't hold the repository, is no evidence
+// either way, so known is false and the Hub leaves t as it was. An
+// organization target's repositories decide nothing: its runner group's
+// setting does.
+func Public(t Target, repos []Repository, err error) (public, known bool) {
+	if err != nil || t.IsOrganization() {
+		return false, false
+	}
+	r, listed := listing(t, repos)
+	return listed && !r.Private, listed
 }
 
 // An Account is a GitHub account: a user, or an organization.

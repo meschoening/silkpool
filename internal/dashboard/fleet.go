@@ -437,13 +437,20 @@ type cacheRow struct {
 	ContainersConfirm        string
 }
 
-// A desktopRow is a Mac node's Desktop jobs row (ADR 0022): the
-// setting in words, and buttons that turn desktop jobs, or running them
-// without asking, off. The dashboard never turns either on, which only
-// the Mac itself does, as OnHere says while they're off.
+// A desktopRow is a Mac node's Desktop jobs row (ADR 0026): the
+// setting in words, a button that turns desktop jobs off, and one that
+// turns running them without asking off, and, while they're off and the
+// Mac has a desktop account, one that turns them on as it, which About
+// says. The dashboard never names the account, forgets it, or turns
+// running desktop jobs without asking on, which only the Mac itself
+// does: while it has no desktop account, SetUp says so.
 type desktopRow struct {
-	Mac, On, Auto bool
-	Line, OnHere  string
+	Mac, On, Auto, CanTurnOn bool
+	Line, About, SetUp       string
+	// NodeID is the node's ID, which the row's forms post, so their
+	// commands go to the node the page showed, whatever it's named by
+	// then.
+	NodeID string
 }
 
 // desktopOf returns the node's Desktop jobs row, from det, its detail,
@@ -453,9 +460,15 @@ func desktopOf(det hubops.Detail, n ui.Node) desktopRow {
 	if !n.Node.Machine.MacOS && det.OS != "macos" {
 		return desktopRow{}
 	}
-	row := desktopRow{Mac: true, On: d.On, Auto: d.On && d.Auto, Line: n.Desktop()}
-	if !d.On {
-		row.OnHere = wording.DesktopOnHere
+	// Auto shows while desktop jobs are off too, since turning them on
+	// from here runs them without asking then.
+	row := desktopRow{Mac: true, On: d.On, Auto: d.Auto, Line: n.Desktop(), NodeID: det.ID}
+	switch {
+	case d.On:
+	case d.Account != "":
+		row.CanTurnOn, row.About = true, wording.DesktopOnFromHub(d.Account)
+	default:
+		row.SetUp = wording.DesktopSetUpAtMac
 	}
 	return row
 }
@@ -765,9 +778,12 @@ func (d *Dashboard) cache(w http.ResponseWriter, r *http.Request) {
 	d.answered(w, r, a, nodePath(name), name, err, answer{in: "commands"})
 }
 
-// desktop turns the node's desktop jobs off, or running them without
-// asking off, as "do" says. Turning either on is the Mac's own to do
-// (ADR 0022), so the page has no form for it, and the Hub refuses one.
+// desktop turns the desktop jobs of the node whose ID the page showed
+// on, as the Mac's desktop account, which needs the revision the page
+// showed, or off, or running them without asking off, as "do" says.
+// Naming or forgetting the desktop account, and running desktop jobs
+// without asking, are the Mac's own to do (ADR 0026), so the page has no
+// form for them, and the Hub refuses them.
 func (d *Dashboard) desktop(w http.ResponseWriter, r *http.Request) {
 	a, ok := d.fleetAccess(w, r)
 	if !ok {
@@ -775,17 +791,31 @@ func (d *Dashboard) desktop(w http.ResponseWriter, r *http.Request) {
 	}
 	name := r.PathValue("name")
 	var e availability.Event
-	var err error
 	switch r.PostFormValue("do") {
+	case "on":
+		e = availability.SetDesktop{Base: revision(r), On: true}
 	case "off":
 		e = availability.SetDesktop{}
 	case "auto-off":
 		e = availability.SetDesktopAuto{}
-	default:
-		err = refusal("invalid-desktop", "desktop jobs are turned off here, and on only at the Mac itself")
 	}
-	if err == nil {
-		_, err = d.ops.Command(r.Context(), a.origin(), name, e)
+	// Each goes to the node the page showed, by its ID, and the page that
+	// follows is that node's, under its name now, whether it's sent or
+	// refused.
+	var err error
+	switch id := r.PostFormValue("node"); {
+	case e == nil:
+		err = refusal("invalid-desktop", "desktop jobs are turned on or off here, and set up only at the Mac itself")
+	case id == "":
+		err = refusal("invalid-desktop", "a desktop command needs the node its page showed")
+	default:
+		var now string
+		if now, err = d.ops.Desktop(r.Context(), a.origin(), id, e); now != "" && now != name {
+			// A refusal shows on this node's page, which the browser
+			// is told is where it is, so its live parts follow it.
+			name = now
+			w.Header().Set("Content-Location", nodePath(name))
+		}
 	}
 	d.answered(w, r, a, nodePath(name), name, err, answer{in: "commands"})
 }

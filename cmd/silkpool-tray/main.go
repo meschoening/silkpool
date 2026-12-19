@@ -302,6 +302,12 @@ func (a app) run() error {
 		if a.byHand {
 			t.show()
 		}
+		// The first reading's notifications are posted now, before a
+		// later reading can replace it: one that shows a turn-on from the
+		// Hub as off again would otherwise pass it over (ADR 0026).
+		for _, q := range p.Asked() {
+			notes.post(q)
+		}
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
 		for {

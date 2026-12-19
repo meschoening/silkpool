@@ -63,16 +63,20 @@ type GitHub interface {
 type ListRunners struct{ Target string }
 
 // CheckTargets asks GitHub whether the Hub can still see the targets of
-// the connection with Account, and returns pool.TargetLost for each
-// target it has positive evidence the Hub no longer sees, and
-// pool.TargetRegained for each lost target it sees again.
+// the connection with Account, and whether they may serve a public
+// repository. It returns pool.TargetLost for each target it has positive
+// evidence the Hub no longer sees, and pool.TargetRegained for each lost
+// target it sees again; pool.TargetRefused for each target that may now
+// serve a public repository, and pool.TargetServed for each refused one
+// that no longer may.
 type CheckTargets struct{ Account string }
 
 // The polls' cadences. ListEvery is how often the Hub compares its stale
 // registrations with GitHub's list of each target's runners, which finds
 // those whose mint lost its answer. CheckTargetsEvery is how often it checks it
-// can still see its targets: a lost target's runners must stop soon, as
-// they may serve a new owner.
+// can still see its targets, and that they serve no public repository: a
+// lost target's runners must stop soon, as they may serve a new owner,
+// and a refused one's, as they may take a public repository's job.
 const (
 	ListEvery         = 5 * time.Minute
 	CheckTargetsEvery = time.Minute
@@ -458,6 +462,13 @@ func (h *Hub) github(work hubstore.Effect) {
 					e = x.Generated
 				}
 				h.apply(e)
+				if x, ok := e.(registration.Generated); ok {
+					// Its grant, if there was one, took its JIT config as
+					// it was carried out. One the Hub didn't grant, as in
+					// a target lost or refused while it was minted, is
+					// never needed.
+					delete(h.jit, x.Runner)
+				}
 			}
 			if w, ok := work.(registration.FindJob); ok {
 				h.lookedUp(w)

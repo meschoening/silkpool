@@ -310,7 +310,8 @@ type DeleteFailed struct {
 
 // StopLostRunners relays the Hub's "stop a lost target's runners": the
 // Hub can no longer see their target, so it can't delete their
-// registrations. Each listener is interrupted, busy or not, and killed
+// registrations, or it refuses their target, which may serve a public
+// repository. Each listener is interrupted, busy or not, and killed
 // after KillAfter. The intent is left alone.
 type StopLostRunners struct{ Runners []string }
 

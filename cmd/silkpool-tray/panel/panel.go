@@ -103,18 +103,24 @@ type Panel struct {
 	// sent are the live parts as last sent, by name.
 	sent map[string]string
 	// said is what came of the panel's last command, if it didn't apply,
-	// which it says until saidUntil.
+	// or what one that applied leaves, which it says until saidUntil.
 	said      string
 	saidUntil time.Time
 	// asked are the IDs of the desktop jobs' questions Asked has
-	// returned, while the node still shows them.
-	asked map[int64]bool
+	// returned, while the node still shows them; remoteOn the key of the
+	// turn-on from the Hub it last returned, or passed over, and
+	// readRemote that Asked has read the node's once.
+	asked      map[int64]bool
+	remoteOn   string
+	readRemote bool
 }
 
 // shown is the node a status reports, read as the panel shows it.
 type shown struct {
 	node                    node.Node
 	name, osVersion, hubURL string
+	// id is the node's ID at the Hub, which a new enrollment changes.
+	id string
 	// zone is the zone the panel's times print in, and own the machine's
 	// own, by its IANA name.
 	zone     *time.Location
@@ -222,7 +228,7 @@ func read(st control.Status) (shown, error) {
 	if z == nil {
 		z = zone.Own(st.Machine.Zone)
 	}
-	return shown{node: n, name: shortName(st.Machine.Hostname), osVersion: st.Machine.OSVersion, hubURL: st.Hub.URL, zone: z, own: st.Machine.Zone, hubSince: since}, nil
+	return shown{node: n, name: shortName(st.Machine.Hostname), osVersion: st.Machine.OSVersion, hubURL: st.Hub.URL, id: st.Hub.Node, zone: z, own: st.Machine.Zone, hubSince: since}, nil
 }
 
 // Icon is the glyph of the node's state as the panel shows it, which the
@@ -309,7 +315,7 @@ func (p *Panel) page(q url.Values) page {
 	}
 	if p.mac || n.Node.Machine.MacOS {
 		d := a.Desktop
-		pg.Desktop = &desktopRow{On: d.On, Auto: d.On && d.Auto, Line: n.Desktop(), NoAccount: n.Node.Console == ""}
+		pg.Desktop = &desktopRow{On: d.On, Auto: d.On && d.Auto, Line: n.Desktop(), NoAccount: n.Node.Console == "", Account: d.Account}
 		if !d.On {
 			pg.Desktop.Warning = wording.TrayDesktopWarning(n.Node.Console)
 		}
@@ -330,12 +336,17 @@ func (p *Panel) page(q url.Values) page {
 	return pg
 }
 
-// A desktopRow is a Mac's Desktop jobs row (ADR 0022): a switch that
-// turns desktop jobs on, as whoever is signed in at the console, or off,
-// and while they're on, one that runs them without asking. The tray is
-// the node's own, so it may turn either on, as the dashboard may not.
+// A desktopRow is a Mac's Desktop jobs row (ADR 0026): a switch that
+// turns desktop jobs on, as whoever is signed in at the console, which
+// names them the desktop account, or off, and while they're on, one that
+// runs them without asking; and while there's a desktop account, a
+// button that forgets it. The tray is the node's own, so it may name and
+// forget the account, and run desktop jobs without asking, as the
+// dashboard may not.
 type desktopRow struct {
 	On, Auto bool
+	// Account is the desktop account, or empty for none.
+	Account string
 	// Line is the setting in words, and Warning what turning them on
 	// means, while they're off.
 	Line, Warning string
@@ -421,6 +432,7 @@ func (p *Panel) routes() *http.ServeMux {
 	m.HandleFunc("POST "+Path+"/answer", p.answerJob)
 	m.HandleFunc("POST "+Path+"/desktop", p.desktop)
 	m.HandleFunc("POST "+Path+"/desktop-auto", p.desktopAuto)
+	m.HandleFunc("POST "+Path+"/desktop-forget", p.desktopForget)
 	return m
 }
 
@@ -464,14 +476,20 @@ func (p *Panel) serve(w http.ResponseWriter, q url.Values) {
 }
 
 // A Question is a desktop job's notice as the tray's notification posts
-// it (ADR 0022): an ID of its own, which the OS keeps it under, its
+// it (ADR 0022), or the news that desktop jobs were turned on from the
+// Hub (ADR 0026): an ID of its own, which the OS keeps it under, its
 // title, and its body.
 type Question struct{ ID, Title, Body string }
 
 // Asked returns the desktop jobs' questions that the node has shown
 // since Asked last returned, for the tray to post as notifications, so
 // each is posted once, however often the status is read: a question
-// that was already waiting when the tray started is new to it too.
+// that was already waiting when the tray started is new to it too. So is
+// a turn-on of desktop jobs from the Hub (ADR 0026), which the node keeps
+// until a desktop command at the Mac: one the tray reads as it runs is
+// posted even if desktop jobs are off again by then, and one it finds as
+// it starts is posted while they're still on, so an owner who signs in
+// after it still hears of it.
 func (p *Panel) Asked() []Question {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -480,6 +498,14 @@ func (p *Panel) Asked() []Question {
 	}
 	var fresh []Question
 	fresh, p.asked = asked(p.asked, p.shown.node)
+	n := p.shown.node
+	if on, ok := remoteOn(p.shown.id, n); ok && on.ID != p.remoteOn {
+		if p.readRemote || n.Availability.Desktop.On {
+			fresh = append(fresh, on)
+		}
+		p.remoteOn = on.ID
+	}
+	p.readRemote = true
 	return fresh
 }
 
@@ -506,6 +532,25 @@ func asked(seen map[int64]bool, n node.Node) ([]Question, map[int64]bool) {
 		fresh = append(fresh, Question{ID: "silkpool-desktop-job-" + strconv.FormatInt(x.ID, 10), Title: title, Body: body})
 	}
 	return fresh, now
+}
+
+// remoteOn returns the notification of the turn-on of desktop jobs from
+// the Hub that n, the node with ID id, keeps, if it keeps one. It names
+// the account the node itself turned them on as, its desktop account.
+// Its ID is the node's ID and the turn-on's sequence number, which a new
+// enrollment starts again.
+func remoteOn(id string, n node.Node) (Question, bool) {
+	e := n.RemoteDesktopOn
+	c, ok := e.What.(node.AppliedCommand)
+	if !ok {
+		return Question{}, false
+	}
+	d, ok := c.Event.(availability.SetDesktop)
+	if !ok {
+		return Question{}, false
+	}
+	title, body := wording.RemoteDesktopNotification(d.Account)
+	return Question{ID: "silkpool-desktop-on-" + id + "-" + strconv.FormatInt(e.Seq, 10), Title: title, Body: body}, true
 }
 
 // Assets are the files the panel loads beside the shared UI package's:

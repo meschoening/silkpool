@@ -22,7 +22,7 @@ import (
 // and less often when a read costs more requests than JobsBudget allows
 // for that time, as an organization target that serves many repositories
 // can: the next read then waits until the last one's requests fit the
-// budget. A target that's lost isn't read.
+// budget. A target that's lost or refused isn't read.
 
 // JobsEvery is the least time between two reads of a connection's
 // waiting jobs, which lists a job within JobsEvery and JobsCheck of
@@ -156,7 +156,8 @@ func (h *Hub) lookedUp(w registration.FindJob) {
 }
 
 // ReadJobs asks GitHub for the jobs queued in each target of the
-// connection with Account that isn't lost, and returns one JobsRead.
+// connection with Account that's neither lost nor refused, and returns
+// one JobsRead.
 type ReadJobs struct{ Account string }
 
 // JobsRead is what came of a ReadJobs: each target's read, and the
@@ -251,8 +252,8 @@ func (h *Hub) readJobs() {
 	h.nextLookups()
 }
 
-// jobsDue returns the connections that have a target that isn't lost
-// and whose next read of their waiting jobs is due, or, with all, every
+// jobsDue returns the connections that have a target the Hub serves,
+// neither lost nor refused, and whose next read of their waiting jobs is due, or, with all, every
 // one that has one.
 func (h *Hub) jobsDue(all bool) []string {
 	if h.c.GitHub == nil {
@@ -262,7 +263,7 @@ func (h *Hub) jobsDue(all bool) []string {
 	var due []string
 	for _, c := range state.Connections {
 		has := slices.ContainsFunc(state.Targets, func(t hubstore.Target) bool {
-			return t.Connection == c.Account && state.Pool.Targets[t.Key].Lost.IsZero()
+			return t.Connection == c.Account && state.Pool.Targets[t.Key].Served()
 		})
 		if has && (all || !at.Before(h.nextJobs[c.Account])) {
 			due = append(due, c.Account)

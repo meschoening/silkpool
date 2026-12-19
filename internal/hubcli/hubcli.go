@@ -38,6 +38,10 @@ const (
 	ExitRefused = cli.ExitRefused
 	ExitUsage   = cli.ExitUsage
 	ExitCantAsk = cli.ExitCantAsk
+	// ExitNotConfirmed is a node command's that hasn't settled: the node
+	// lost its connection before it replied, or the operator stopped
+	// watching.
+	ExitNotConfirmed = cli.ExitNotConfirmed
 )
 
 // Env is what the CLI runs with.
@@ -103,6 +107,7 @@ Nodes:
   node label add|remove <name> <label>...
                                        Add or remove a node's own labels.
   node remove <name> [--yes]           Remove a node from the Hub for good.
+  node desktop on|off <name>           Turn a Mac's desktop jobs on, as its desktop account, or off.
 
 Targets:
   target list                          Show the targets and the nodes on each.
@@ -138,8 +143,9 @@ func init() {
 		"code":       noun("code", map[string]command{"new": runCodeNew, "list": runCodeList, "revoke": runCodeRevoke}),
 		"node": noun("node", map[string]command{
 			"list": runNodeList, "rename": runNodeRename, "set-target": runNodeSetTarget,
-			"label":  noun("node label", map[string]command{"add": runLabels("add"), "remove": runLabels("remove")}),
-			"remove": runNodeRemove,
+			"label":   noun("node label", map[string]command{"add": runLabels("add"), "remove": runLabels("remove")}),
+			"remove":  runNodeRemove,
+			"desktop": noun("node desktop", map[string]command{"on": runNodeDesktop("on"), "off": runNodeDesktop("off")}),
 		}),
 		"target": noun("target", map[string]command{
 			"list": runTargetList, "available": runTargetAvailable,
@@ -283,7 +289,8 @@ func (s *session) ask(ctx context.Context, req hubsocket.Request, out any) int {
 
 // askShowing is ask, but with --json it prints a reply that isn't a
 // refusal or a failure as show gives it, once out holds the reply,
-// rather than as it came. A nil show prints it as it came.
+// rather than as it came, or not at all if show gives nil. A nil show
+// prints it as it came.
 func (s *session) askShowing(ctx context.Context, req hubsocket.Request, out any, show func() any) int {
 	req.Version = s.env.Version
 	r, err := hubsocket.Do(ctx, s.env.Socket, s.env.ServerUID, req)
@@ -313,7 +320,9 @@ func (s *session) askShowing(ctx context.Context, req hubsocket.Request, out any
 		return ExitCantAsk
 	}
 	if s.json && show != nil {
-		s.printJSON(show())
+		if v := show(); v != nil {
+			s.printJSON(v)
+		}
 	}
 	return ExitOK
 }

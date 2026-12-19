@@ -134,7 +134,7 @@ func (s *session) printJobs(l hubops.JobList) {
 	}
 	var notes []string
 	for _, r := range l.Targets {
-		if n := wording.Unread(c, r.Target, r.Read, r.Failed, r.FailedAt, r.Lost); n != "" {
+		if n := wording.Unread(c, r.Target, r.Read, r.Failed, r.FailedAt, r.Lost, r.Refused); n != "" {
 			notes = append(notes, n)
 		}
 	}

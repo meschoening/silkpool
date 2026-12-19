@@ -396,6 +396,9 @@ func runTargetList(ctx context.Context, s *session, args []string) int {
 		if !t.Lost.IsZero() {
 			s.line("  Lost", fmt.Sprintf("The App can't see it on GitHub since %s, so its runners were stopped.", s.clock().When(t.Lost)))
 		}
+		if !t.Refused.IsZero() {
+			s.line("  Refused", wording.RefusedSince(s.clock(), t.Refused, t.RefusedFor == hubops.RefusedGroupAllowsPublic))
+		}
 		switch {
 		case t.Group != nil:
 			s.line("  Serves", wording.Serves(t.Connection, t.Group.Visibility, t.Group.Repositories))

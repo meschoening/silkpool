@@ -68,7 +68,7 @@ type targetRow struct {
 	// Serves is what an organization target's group serves, or why
 	// GitHub didn't say, in GroupFailed.
 	Serves, GroupFailed string
-	Lost                string
+	Lost, Refused       string
 	RunsOn              []string
 }
 
@@ -180,7 +180,7 @@ func (d *Dashboard) fillWaiting(p *targetsPage, l hubops.JobList) {
 		p.Waiting = append(p.Waiting, row)
 	}
 	for _, r := range l.Targets {
-		if line := wording.Unread(c, r.Target, r.Read, r.Failed, r.FailedAt, r.Lost); line != "" {
+		if line := wording.Unread(c, r.Target, r.Read, r.Failed, r.FailedAt, r.Lost, r.Refused); line != "" {
 			p.Unread = append(p.Unread, line)
 		}
 	}
@@ -209,6 +209,9 @@ func targetRowOf(t hubops.Target, app string, c wording.Clock) targetRow {
 	row.Meta = kind + " · " + app + " · " + used
 	if !t.Lost.IsZero() {
 		row.Lost = wording.TargetLost(c, t.Lost)
+	}
+	if !t.Refused.IsZero() {
+		row.Refused = wording.TargetRefused(c, t.Refused, t.RefusedFor == hubops.RefusedGroupAllowsPublic)
 	}
 	return row
 }

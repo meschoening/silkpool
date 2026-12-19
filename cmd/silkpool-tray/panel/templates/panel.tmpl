@@ -57,7 +57,7 @@
 {{/* Auto-resume, or its editor while it's open. */}}
 {{define "panel-auto-resume"}}{{if .Down}}<section class="p-s" id="panel-auto-resume" hidden></section>{{else}}<section class="p-s" id="panel-auto-resume">{{if .Editor}}{{template "auto-resume-editor" .Editor}}{{else}}{{template "auto-resume" .Node}}{{end}}</section>{{end}}{{end}}
 
-{{/* A Mac's Desktop jobs (ADR 0022): a switch that turns them on, as whoever is signed in at the console, or off, the setting in words, and while they're off what turning them on means; while they're on, a switch that runs them without asking. Elsewhere, and while the tray shows no node, it's empty and hidden. */}}
+{{/* A Mac's Desktop jobs (ADR 0026): a switch that turns them on, as whoever is signed in at the console, which names them the desktop account, or off, the setting in words, and while they're off what turning them on means; while they're on, a switch that runs them without asking; and while there's a desktop account, Forget it, which stops the Hub turning them on. Elsewhere, and while the tray shows no node, it's empty and hidden. */}}
 {{define "panel-desktop"}}{{if or .Down (not .Desktop)}}<section class="p-s" id="panel-desktop" hidden></section>{{else}}<section class="p-s stack" id="panel-desktop">
 <form class="row" method="post" action="{{.Node.Post}}/desktop"><b class="h2">Desktop jobs</b><input type="hidden" name="on" value="{{if not .Desktop.On}}1{{end}}"><input type="hidden" name="revision" value="{{.Revision}}"><button class="sw{{if .Desktop.On}} is-on{{end}}" aria-pressed="{{.Desktop.On}}" aria-label="{{if .Desktop.On}}Turn desktop jobs off{{else}}Turn desktop jobs on{{end}}"{{if or .Node.Locked (and (not .Desktop.On) .Desktop.NoAccount)}} disabled{{end}}></button></form>
 <p class="meta">{{.Desktop.Line}}</p>
@@ -67,9 +67,12 @@
 {{- if .Desktop.On}}
 <form class="row" method="post" action="{{.Node.Post}}/desktop-auto"><span>Run them without asking</span><input type="hidden" name="on" value="{{if not .Desktop.Auto}}1{{end}}"><input type="hidden" name="revision" value="{{.Revision}}"><button class="sw{{if .Desktop.Auto}} is-on{{end}}" aria-pressed="{{.Desktop.Auto}}" aria-label="{{if .Desktop.Auto}}Ask before each desktop job{{else}}Run desktop jobs without asking{{end}}"{{if .Node.Locked}} disabled{{end}}></button></form>
 {{- end}}
+{{- with .Desktop.Account}}
+<form class="btns" method="post" action="{{$.Node.Post}}/desktop-forget"><input type="hidden" name="account" value="{{.}}"><button class="lnk"{{if $.Node.Locked}} disabled{{end}}>Forget {{.}}</button></form>
+{{- end}}
 </section>{{end}}{{end}}
 
-{{/* The verbs, the primary first, which wrap onto a second line where they don't fit; or Stop now's confirmation, naming the jobs it cancels. Then what came of the panel's last command, if it didn't apply. */}}
+{{/* The verbs, the primary first, which wrap onto a second line where they don't fit; or Stop now's confirmation, naming the jobs it cancels. Then what came of the panel's last command, if it didn't apply, or what one that applied leaves. */}}
 {{define "panel-actions"}}{{if .Down}}<section class="p-s" id="panel-actions" hidden></section>{{else}}<section class="p-s" id="panel-actions">
 {{- if .Confirm}}
 <div class="cf"><p>{{.StopConfirm}}</p><form class="btns" method="post" action="{{.Node.Post}}/command"><input type="hidden" name="verb" value="stop"><a class="btn" href="{{.Node.Post}}">Keep running</a><button class="btn is-red">Stop and cancel</button></form></div>

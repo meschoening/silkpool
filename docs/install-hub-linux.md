@@ -202,7 +202,7 @@ acme/app · CI · build-windows
 
 Each job lists the nodes that could take it: those with a slot, within their slot limit, that uses its target, and whose runners carry every label it asks for, each with its intent, its state and whether it's connected. A job no node could take says so. GitHub doesn't say which runner group a waiting job asked for, so a job in an organization's repository is listed under each of the Hub's targets whose group serves that repository, with each one's nodes, even when its `runs-on` names a `group`. The dashboard's **Targets** page shows the same list above the targets, and keeps it up to date while it's open.
 
-- **How fresh it is:** the Hub reads each GitHub connection's targets every 30 seconds, so a job shows within a minute of GitHub queuing it. It reads through the Actions permission your App already has, at a cost of a couple of GitHub API requests per repository and one per workflow run that's under way. It keeps those reads within a quarter of the connection's hourly limit, so an organization target that serves many repositories is read less often. A lost target isn't read.
+- **How fresh it is:** the Hub reads each GitHub connection's targets every 30 seconds, so a job shows within a minute of GitHub queuing it. It reads through the Actions permission your App already has, at a cost of a couple of GitHub API requests per repository and one per workflow run that's under way. It keeps those reads within a quarter of the connection's hourly limit, so an organization target that serves many repositories is read less often. A lost or refused target isn't read ([A target that turns public](everyday-use.md#a-target-that-turns-public)).
 - **What counts as waiting:** a job GitHub holds queued for a runner. A job waiting for an environment's approval isn't listed until it's approved.
 - **When a read fails,** such as while GitHub's rate limit is spent, the list keeps what the last read found, and says which target the Hub couldn't read, when, and why.
 - **Nothing is kept:** the jobs aren't written to the Hub's history, and a restarted Hub reads them again.
@@ -212,7 +212,7 @@ Each job lists the nodes that could take it: those with a slot, within their slo
 The Hub never runs anything to wake a node: that's for a script of yours. `sudo silkpool-hub jobs --watch --json` prints the whole list as one line of JSON, and again each time it changes, until you stop it. Each line has:
 
 - `jobs`: each waiting job, oldest first, with its `target`, `repository`, `workflow`, `run`, `id`, `name`, `runs_on` labels, when it was `queued`, its `url`, and the `nodes` that could take it, each with its `name`, `intent`, `state` and whether it's `connected`;
-- `targets`: when the Hub last `read` each target, and `failed` with `failed_at` when its last read failed, or `lost` for a lost target;
+- `targets`: when the Hub last `read` each target, and `failed` with `failed_at` when its last read failed, or `lost` for a lost target, or `refused` for a refused one;
 - `pool_label`.
 
 A job two of the Hub's targets serve is listed once for each, so group the rows by repository and job ID before you look at its nodes. For example, a bash script that starts a VM whenever a job is waiting that only it could take:

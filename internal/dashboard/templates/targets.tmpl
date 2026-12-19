@@ -17,6 +17,9 @@
 {{- with .Lost}}
 <p class="meta amber">{{.}}</p>
 {{- end}}
+{{- with .Refused}}
+<p class="meta amber">{{.}}</p>
+{{- end}}
 {{- if eq $.RefusedIn .Key}}
 <p class="amber" role="alert">{{$.Refusal}}</p>
 {{- end}}

@@ -76,8 +76,10 @@ type TargetRead struct {
 	// didn't fail.
 	Failed   string    `json:"failed,omitempty"`
 	FailedAt time.Time `json:"failed_at,omitzero"`
-	// Lost is when it became a lost target, which the Hub doesn't read.
-	Lost time.Time `json:"lost,omitzero"`
+	// Lost is when it became a lost target, and Refused when it became a
+	// refused target, which the Hub doesn't read.
+	Lost    time.Time `json:"lost,omitzero"`
+	Refused time.Time `json:"refused,omitzero"`
 }
 
 // JobList is jobs's reply.
@@ -117,14 +119,17 @@ func jobList(h hubstore.Hub, reads []hub.TargetJobs) JobList {
 		if !r.FailedAt.IsZero() {
 			tr.FailedAt = r.FailedAt.UTC()
 		}
-		lost := h.Pool.Targets[r.Target].Lost
-		if !lost.IsZero() {
-			tr.Lost = lost.UTC()
+		pt := h.Pool.Targets[r.Target]
+		if !pt.Lost.IsZero() {
+			tr.Lost = pt.Lost.UTC()
+		}
+		if !pt.Refused.IsZero() {
+			tr.Refused = pt.Refused.UTC()
 		}
 		out.Targets = append(out.Targets, tr)
-		if !lost.IsZero() {
-			// The Hub can't serve a lost target, so what it last read there
-			// waits for nothing it could wake.
+		if !pt.Served() {
+			// The Hub doesn't serve a lost or refused target, so what it
+			// last read there waits for nothing it could wake.
 			continue
 		}
 		for _, j := range r.Jobs {

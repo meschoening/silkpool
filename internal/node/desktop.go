@@ -30,10 +30,15 @@ const ApprovalWait = time.Hour
 var (
 	// ErrNoDesktop refuses turning desktop jobs on anywhere but on a Mac.
 	ErrNoDesktop = errors.New("only a Mac's slots run desktop jobs so far")
-	// ErrDesktopNotLocal refuses turning desktop jobs, or running them
-	// without asking, on from anywhere but the node itself: the
-	// dashboard and the Hub's CLI may only turn them off (ADR 0022).
-	ErrDesktopNotLocal = errors.New("desktop jobs run as a person on the node, so they can be turned on only at the node itself: from its tray or its CLI")
+	// ErrDesktopNotLocal refuses naming, changing or forgetting the
+	// desktop account, and turning running desktop jobs without asking
+	// on, from anywhere but the node itself: the dashboard and the Hub's
+	// CLI may only turn desktop jobs on as the desktop account the node
+	// has, and off (ADR 0026).
+	ErrDesktopNotLocal = errors.New("desktop jobs run as a person on the node, so only the node itself names or forgets their account, or runs them without asking: from its tray or its CLI")
+	// ErrNoDesktopAccount refuses turning desktop jobs on from anywhere
+	// but the node itself while it has no desktop account (ADR 0026).
+	ErrNoDesktopAccount = errors.New("desktop jobs aren't set up on this Mac: set them up at the Mac first, with silkpool desktop on")
 	// ErrNotAQuestion refuses an answer to a notice that asks nothing.
 	ErrNotAQuestion = errors.New("the notice doesn't ask for approval")
 	// ErrTooLate refuses an answer that came once the job's approval was
@@ -146,27 +151,57 @@ func (n Node) desktopOf(number int) string {
 // signedIn reports whether account is signed in at the console.
 func (n Node) signedIn(account string) bool { return account != "" && n.Console == account }
 
-// checkDesktop refuses what the node's own rules refuse of e, a
-// desktop command from origin: turning desktop jobs on off a Mac, and
-// turning them, or running them without asking, on from anywhere but
-// the node itself.
-func (n Node) checkDesktop(e Command) error {
-	on := false
+// desktopEvent returns the event e, a command from origin, applies, or
+// what the node's own rules refuse of it: turning desktop jobs on off a
+// Mac, naming, changing or forgetting the desktop account, or turning
+// running desktop jobs without asking on, from anywhere but the node
+// itself, and turning them on from anywhere else while there's no
+// desktop account. A turn-on from anywhere else turns them on as the
+// desktop account the node has, whatever account it names (ADR 0026).
+func (n Node) desktopEvent(e Command) (availability.Event, error) {
 	switch d := e.Event.(type) {
 	case availability.SetDesktop:
-		if d.On && !n.Machine.MacOS {
-			return ErrNoDesktop
+		switch {
+		case !d.On:
+		case !n.Machine.MacOS:
+			return nil, ErrNoDesktop
+		case e.Local:
+		case n.Availability.Desktop.Account == "":
+			return nil, ErrNoDesktopAccount
+		default:
+			d.Account = n.Availability.Desktop.Account
+			return d, nil
 		}
-		on = d.On
 	case availability.SetDesktopAuto:
-		on = d.On
-	default:
-		return nil
+		if d.On && !e.Local {
+			return nil, ErrDesktopNotLocal
+		}
+	case availability.ForgetDesktop:
+		if !e.Local {
+			return nil, ErrDesktopNotLocal
+		}
 	}
-	if on && !e.Local {
-		return ErrDesktopNotLocal
+	return e.Event, nil
+}
+
+// desktopTurnedOn keeps the outbox entry of the command that just turned
+// desktop jobs on from anywhere but the node itself, from off, as
+// RemoteDesktopOn, for the tray to post a notification of. It's kept
+// through a later off from anywhere else, so a turn-on the tray hadn't
+// read yet is still posted; a desktop command at the node itself, Auto's
+// too, clears it, since the owner is at the Mac.
+func (a *applying) desktopTurnedOn(local bool) {
+	before, now := a.prior.Desktop, a.n.Availability.Desktop
+	_, set := a.replying.event.(availability.SetDesktop)
+	_, forget := a.replying.event.(availability.ForgetDesktop)
+	_, auto := a.replying.event.(availability.SetDesktopAuto)
+	switch {
+	case !set && !forget && !auto:
+	case local:
+		a.n.RemoteDesktopOn = Entry{}
+	case now.On && !before.On:
+		a.n.RemoteDesktopOn = a.n.Outbox[len(a.n.Outbox)-1]
 	}
-	return nil
 }
 
 // desktopJob starts the approval of the job s's runner just took, if

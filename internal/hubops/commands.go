@@ -99,47 +99,55 @@ type sentCommand struct {
 	unconfirmed bool
 	outcome     CommandState
 	settled     time.Time
+	// reply is the reply that confirmed it, kept with the outcome, so a
+	// read of an older report still has it.
+	reply node.Reply
 }
 
 // Command sends the node named name the availability command e, from
 // from, under a new ID, and returns it, sending. A node that isn't
 // connected isn't sent it: "not-connected", nor is a Mac its budget:
-// "no-budget", nor is any node turning desktop jobs, or running them
-// without asking, on: "desktop-not-local", which only the node itself
-// may do (ADR 0022). Fleet follows it.
+// "no-budget", nor is any node turning running desktop jobs without
+// asking on, or forgetting its desktop account: "desktop-not-local",
+// which only the node itself may do (ADR 0026). Fleet follows it.
 func (o *Ops) Command(ctx context.Context, from node.Origin, name string, e availability.Event) (Command, error) {
 	kind, ok := kindOf(e)
 	if !ok {
 		return Command{}, fmt.Errorf("hubops: %T isn't a command", e)
 	}
-	return o.send(ctx, name, kind, func(id string) node.Event { return node.Command{ID: id, Origin: from, Event: e} })
+	return o.send(ctx, byName(name), kind, func(id string) node.Event { return node.Command{ID: id, Origin: from, Event: e} })
 }
 
 // Dismiss sends the node named name the dismissal of its notice with ID
 // notice, from from, as Command does.
 func (o *Ops) Dismiss(ctx context.Context, from node.Origin, name string, notice int64) (Command, error) {
-	return o.send(ctx, name, DismissCommand, func(id string) node.Event { return node.Dismiss{ID: id, Origin: from, Notice: notice} })
+	return o.send(ctx, byName(name), DismissCommand, func(id string) node.Event { return node.Dismiss{ID: id, Origin: from, Notice: notice} })
 }
 
 // Answer sends the node named name the answer to the desktop job its
 // notice with ID notice asks about, approve or deny, from from, as
 // Command does (ADR 0022).
 func (o *Ops) Answer(ctx context.Context, from node.Origin, name string, notice int64, approve bool) (Command, error) {
-	return o.send(ctx, name, AnswerCommand, func(id string) node.Event {
+	return o.send(ctx, byName(name), AnswerCommand, func(id string) node.Event {
 		return node.Answer{ID: id, Origin: from, Notice: notice, Approve: approve}
 	})
 }
 
-// send issues the message m makes, under a new ID, to the node named
-// name, and keeps it as the node's last command.
-func (o *Ops) send(ctx context.Context, name string, kind CommandKind, m func(id string) node.Event) (Command, error) {
+// byName finds the node named name, ignoring case and spaces around it.
+func byName(name string) func(hubstore.Hub) (pool.Node, error) {
+	return func(h hubstore.Hub) (pool.Node, error) { return findNode(h, strings.TrimSpace(name)) }
+}
+
+// send issues the message m makes, under a new ID, to the node find
+// finds, and keeps it as the node's last command.
+func (o *Ops) send(ctx context.Context, find func(hubstore.Hub) (pool.Node, error), kind CommandKind, m func(id string) node.Event) (Command, error) {
 	o.changing.Lock()
 	defer o.changing.Unlock()
 	h, err := o.state(ctx)
 	if err != nil {
 		return Command{}, err
 	}
-	n, err := findNode(h, strings.TrimSpace(name))
+	n, err := find(h)
 	if err != nil {
 		return Command{}, err
 	}
@@ -191,7 +199,7 @@ func kindOf(e availability.Event) (CommandKind, bool) {
 		return CacheCommand, true
 	case availability.EmptyCache:
 		return EmptyCacheCommand, true
-	case availability.SetDesktop, availability.SetDesktopAuto:
+	case availability.SetDesktop, availability.SetDesktopAuto, availability.ForgetDesktop:
 		return DesktopCommand, true
 	}
 	return "", false
@@ -223,6 +231,9 @@ func (o *Ops) commandOf(n pool.Node) Command {
 	// connection, after the reply.
 	if s.outcome == CommandConfirmed || s.outcome == CommandNotApplied && i < 0 {
 		c.State, c.Settled = s.outcome, s.settled
+		if s.outcome == CommandConfirmed && i < 0 {
+			c.Reply = s.reply
+		}
 		return c
 	}
 	if i >= 0 {
@@ -231,6 +242,7 @@ func (o *Ops) commandOf(n pool.Node) Command {
 			c.State, c.Settled = CommandRefused, c.Reply.At
 		case reconnected && s.unconfirmed:
 			c.State, c.Settled = CommandConfirmed, s.settle(n, CommandConfirmed)
+			s.reply = c.Reply
 		default:
 			c.State, c.Settled = CommandApplied, c.Reply.At
 		}

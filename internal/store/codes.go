@@ -169,6 +169,7 @@ var refusals = []struct {
 	{"no-crun", node.ErrNoCrun},
 	{"no-desktop", node.ErrNoDesktop},
 	{"desktop-not-local", node.ErrDesktopNotLocal},
+	{"no-desktop-account", node.ErrNoDesktopAccount},
 	{"not-a-question", node.ErrNotAQuestion},
 	{"too-late", node.ErrTooLate},
 	{"not-waiting", node.ErrNotWaiting},

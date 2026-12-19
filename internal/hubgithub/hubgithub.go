@@ -133,9 +133,23 @@ func (g *GitHub) logIf(ctx context.Context, level slog.Level, msg string, args .
 // made: Mint's comes with what GitHub said already scrubbed, and the
 // Hub's own reason is scrubbed here, since it copies in what the machine
 // said. It never names the platform a node stated, which shows only as
-// unknown.
+// unknown. Nor is one asked for in a target the Hub holds refused, which
+// fails as GitHub refusing it as public (403).
 func (g *GitHub) mint(ctx context.Context, h hubstore.Hub, w registration.GenerateJITConfig) hubstore.Event {
-	t, cl, err := g.target(h, w.Target)
+	var (
+		t   hubstore.Target
+		cl  *github.Client
+		err error
+	)
+	if pt := h.Pool.Targets[w.Target]; !pt.Refused.IsZero() {
+		// The Hub holds the target refused until its next check shows
+		// it serves no public repository, even if GitHub would mint now:
+		// a runner minted before that check would miss its stop, were
+		// the target public again by then. So it needs no client.
+		err = fmt.Errorf("the Hub refuses the target until its next check finds it serves no public repository (%s): %w", pt.RefusedFor, github.ErrPublic)
+	} else {
+		t, cl, err = g.target(h, w.Target)
+	}
 	if err == nil {
 		var labels []string
 		if labels, err = runnerLabels(h, w.Node, w.Desktop); err == nil {
@@ -153,9 +167,16 @@ func (g *GitHub) mint(ctx context.Context, h hubstore.Hub, w registration.Genera
 		}
 	}
 	failed := registration.GenerateFailed{Runner: w.Runner, Detail: secret.Scrub(err.Error())}
-	g.logIf(ctx, slog.LevelError, "couldn't ask GitHub for a runner", "node", w.Node, "runner", w.Runner, "target", w.Target, "err", failed.Detail)
-	if errors.Is(err, errMissing) {
+	if errors.Is(err, github.ErrPublic) {
+		g.logIf(ctx, slog.LevelInfo, "the Hub mints no runner in a refused target", "node", w.Node, "runner", w.Runner, "target", secret.Scrub(w.Target))
+	} else {
+		g.logIf(ctx, slog.LevelError, "couldn't ask GitHub for a runner", "node", w.Node, "runner", w.Runner, "target", w.Target, "err", failed.Detail)
+	}
+	switch {
+	case errors.Is(err, errMissing):
 		failed.Status = http.StatusNotFound
+	case errors.Is(err, github.ErrPublic):
+		failed.Status = http.StatusForbidden
 	}
 	return failed
 }
@@ -208,7 +229,7 @@ func (g *GitHub) cancel(ctx context.Context, h hubstore.Hub, w registration.Canc
 		return []hubstore.Event{registration.CancelAnswered{Runner: w.Runner, Node: w.Node, Run: w.Run}}
 	}
 	counting, requests := github.Counting(ctx)
-	a := cl.Cancel(counting, t.GitHub, w.Runner, w.ID, w.Run, w.Job)
+	a := cl.Cancel(counting, t.GitHub, w.Runner, w.ID, w.Repository, w.Run.ID, w.Job)
 	a.Node, a.Run = w.Node, w.Run
 	args := []any{"runner", w.Runner, "target", w.Target, "repository", w.Run.Repository, "run", w.Run.ID, "job", w.Job, "status", a.Status}
 	switch {
@@ -287,11 +308,19 @@ func (g *GitHub) list(ctx context.Context, h hubstore.Hub, w hub.ListRunners) []
 	return []hubstore.Event{github.Listed(w.Target, runners)}
 }
 
-// checkTargets reads the installation's repositories, and for each of
+// checkTargets reads the installation's repositories, and each
+// organization target's runner group, one request each, and for each of
 // the connection's targets applies TargetLost on positive evidence that
 // the Hub can't see it (github.Lost), unless it's already lost, and
 // TargetRegained once a lost one is listed again. An organization target
 // is listed again only if its runner group can be read too.
+//
+// It applies TargetRefused once a target may serve a public repository:
+// a repository target whose repository the list shows public
+// (github.Public), which costs no request of its own, or an organization
+// target whose group allows public repositories. It applies TargetServed
+// once a refused one may not. A list or a group read that failed, or a
+// list that doesn't hold the repository, leaves the refusal as it was.
 func (g *GitHub) checkTargets(ctx context.Context, h hubstore.Hub, w hub.CheckTargets) []hubstore.Event {
 	i := slices.IndexFunc(h.Connections, func(c hubstore.Connection) bool { return c.Account == w.Account })
 	if i < 0 {
@@ -311,21 +340,48 @@ func (g *GitHub) checkTargets(ctx context.Context, h hubstore.Hub, w hub.CheckTa
 		if t.Connection != w.Account {
 			continue
 		}
-		lost := !h.Pool.Targets[t.Key].Lost.IsZero()
+		pt := h.Pool.Targets[t.Key]
+		lost, refused := !pt.Lost.IsZero(), !pt.Refused.IsZero()
+		public, known := github.Public(t.GitHub, repos, err)
+		// An organization target's key holds its group's name as GitHub
+		// gave it when the target was added, so the refusal's lines scrub
+		// it, as they do the group's name now.
+		reason, args := pool.RepositoryPublic, []any{"target", secret.Scrub(t.Key)}
+		if t.GitHub.IsOrganization() {
+			grp, gerr := cl.GroupSetting(ctx, t.GitHub)
+			if gerr != nil {
+				g.logIf(ctx, slog.LevelInfo, "couldn't read a target's runner group", "target", secret.Scrub(t.Key), "err", gerr)
+			}
+			// The group's name is what GitHub holds, which the
+			// organization wrote, so it's scrubbed as it's copied in.
+			// The installation's list must have been read too: on
+			// anything the check couldn't read, the refusal stays as it
+			// was.
+			public, known = grp.AllowsPublic, gerr == nil && err == nil
+			reason, args = pool.GroupAllowsPublic, append(args, "group", secret.Scrub(grp.Name))
+		}
 		switch {
 		case !lost && github.Lost(t.GitHub, repos, err):
 			g.logIf(ctx, slog.LevelWarn, "the Hub can no longer see a target on GitHub", "target", t.Key, "err", err)
 			events = append(events, pool.TargetLost{Target: t.Key})
-		case lost && err == nil && !github.Lost(t.GitHub, repos, nil) && g.groupVisible(ctx, cl, t.GitHub):
+		case lost && err == nil && !github.Lost(t.GitHub, repos, nil) && (!t.GitHub.IsOrganization() || known):
 			g.logIf(ctx, slog.LevelInfo, "the Hub can see a lost target on GitHub again", "target", t.Key)
 			events = append(events, pool.TargetRegained{Target: t.Key})
+		}
+		switch {
+		case known && public && !refused:
+			g.logIf(ctx, slog.LevelWarn, "the Hub refuses a target that may serve a public repository, and has its nodes stop its runners", append(args, "reason", reason.String())...)
+			events = append(events, pool.TargetRefused{Target: t.Key, Reason: reason})
+		case known && !public && refused:
+			g.logIf(ctx, slog.LevelInfo, "the Hub serves a refused target again", append(args, "was", pt.RefusedFor.String())...)
+			events = append(events, pool.TargetServed{Target: t.Key})
 		}
 	}
 	return events
 }
 
 // readJobs reads the jobs queued in each of the connection's targets
-// that isn't lost, and counts the requests it sends. A target whose read
+// that's neither lost nor refused, and counts the requests it sends. A target whose read
 // fails says why, in the client's words, in which what GitHub said is
 // already scrubbed.
 func (g *GitHub) readJobs(ctx context.Context, h hubstore.Hub, w hub.ReadJobs) hubstore.Event {
@@ -337,7 +393,7 @@ func (g *GitHub) readJobs(ctx context.Context, h hubstore.Hub, w hub.ReadJobs) h
 	cl, cerr := g.client(h.Connections[i])
 	ctx, requests := github.Counting(ctx)
 	for _, t := range h.Targets {
-		if t.Connection != w.Account || !h.Pool.Targets[t.Key].Lost.IsZero() {
+		if t.Connection != w.Account || !h.Pool.Targets[t.Key].Served() {
 			continue
 		}
 		tr := hub.TargetRead{Target: t.Key}
@@ -353,19 +409,6 @@ func (g *GitHub) readJobs(ctx context.Context, h hubstore.Hub, w hub.ReadJobs) h
 	}
 	read.Requests = requests()
 	return read
-}
-
-// groupVisible reports whether t's runner group can be read, which a
-// repository target has none of.
-func (g *GitHub) groupVisible(ctx context.Context, cl *github.Client, t github.Target) bool {
-	if !t.IsOrganization() {
-		return true
-	}
-	if _, err := cl.Group(ctx, t); err != nil {
-		g.logIf(ctx, slog.LevelInfo, "couldn't read a lost target's runner group", "target", t.String(), "err", err)
-		return false
-	}
-	return true
 }
 
 // The reads the operator's target choices need, through each

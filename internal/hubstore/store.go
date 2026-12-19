@@ -139,6 +139,9 @@ func (a *applying) apply(e Event) error {
 	case pool.TargetLost:
 		a.pool(e)
 		a.records(registration.TargetLost{Target: e.Target})
+	case pool.TargetRefused:
+		a.pool(e)
+		a.records(registration.TargetRefused{Target: e.Target})
 	case pool.Confirmed:
 		a.pool(e)
 		if i := slices.IndexFunc(a.hub.Pool.Nodes, func(n pool.Node) bool { return n.ID == e.Node }); i >= 0 && !a.hub.Pool.Nodes[i].Connected {
@@ -170,6 +173,8 @@ func (a *applying) apply(e Event) error {
 		return errOtherCore{e, pool.Reported{}}
 	case registration.TargetLost:
 		return errOtherCore{e, pool.TargetLost{}}
+	case registration.TargetRefused:
+		return errOtherCore{e, pool.TargetRefused{}}
 	case registration.Event:
 		a.records(e)
 	case runnerapp.Started:

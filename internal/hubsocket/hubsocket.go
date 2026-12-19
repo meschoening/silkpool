@@ -52,9 +52,13 @@ type Request struct {
 	// Version is the CLI's version, which must be the Hub's, except for
 	// "version".
 	Version string `json:"version"`
-	// ID is a code's or a node's ID, or a removal's command ID.
-	ID     string `json:"id,omitempty"`
-	Name   string `json:"name,omitempty"`
+	// ID is a code's or a node's ID, a removal's command ID, or the ID of
+	// the desktop command node.desktop.get follows.
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
+	// Node is the ID of the node whose desktop command node.desktop.get
+	// follows.
+	Node   string `json:"node,omitempty"`
 	To     string `json:"to,omitempty"`
 	Target string `json:"target,omitempty"`
 	// Slots are the slots node.set-target names, or nil for every slot.
@@ -254,6 +258,10 @@ func (s *Server) do(ctx context.Context, from node.Origin, req Request) (any, er
 		return o.RemoveLabels(ctx, from, req.Name, req.Labels)
 	case "node.remove":
 		return o.RemoveNode(ctx, from, req.Name, req.ID)
+	case "node.desktop.on", "node.desktop.off":
+		return o.SetDesktop(ctx, from, req.Name, req.Op == "node.desktop.on")
+	case "node.desktop.get":
+		return o.FollowDesktop(ctx, req.Node, req.ID)
 	case "target.list":
 		return o.Targets(ctx)
 	case "jobs":

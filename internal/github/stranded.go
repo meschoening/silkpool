@@ -32,7 +32,8 @@ var inProgress = []string{"in_progress"}
 // name:
 //
 //   - JobFound, with the job's run, whose repository is scrubbed as it's
-//     copied in, and its ID;
+//     copied in, for showing, the repository as GitHub names it, for
+//     the cancel's requests, and the job's ID;
 //   - JobNotFound when no job in progress is on id;
 //   - FindFailed for a call that failed, with its status: 429 for any
 //     rate limit, 0 with no answer.
@@ -56,7 +57,7 @@ func (c *Client) FindJob(ctx context.Context, t Target, name string, id int64) r
 		for _, j := range jobs {
 			if j.Status == "in_progress" && j.RunnerID == id {
 				run := node.Run{Repository: secret.Scrub(r.FullName()), ID: j.RunID}
-				return registration.JobFound{Runner: name, Run: run, Job: j.ID}
+				return registration.JobFound{Runner: name, Run: run, Repository: r.FullName(), Job: j.ID}
 			}
 		}
 	}
@@ -64,21 +65,23 @@ func (c *Client) FindJob(ctx context.Context, t Target, name string, id int64) r
 }
 
 // Cancel carries out a CancelRun effect: it reads job afresh, and if
-// GitHub still shows it in progress on runner id, cancels its run with a
+// GitHub still shows it in progress on runner id, cancels run with a
 // plain cancel (never a force-cancel), which cancels every job of the
-// run. Its token alone asks for Actions: write, narrowed to the run's
-// repository. It returns the result as CancelAnswered for runner name:
-// Ended when the fresh read found the job gone, completed or on another
-// runner, so nothing was cancelled; otherwise the cancel's status, 202
-// when GitHub accepted it, 409 when the run had already completed, and
-// 403 when the App lacks Actions: write, whether GitHub refused the
-// cancel's token for its permissions (422) or the cancel. A token
+// run. Every request names the run's repository as repository, which is
+// owner/name as GitHub names it, never scrubbed. Its token alone asks
+// for Actions: write, narrowed to that repository. It returns the result
+// as CancelAnswered for runner name: Ended when the fresh read found the
+// job gone, completed or on another runner, so nothing was cancelled;
+// otherwise the cancel's status, 202 when GitHub accepted it, 409 when
+// the run had already completed, and 403 when the App lacks Actions:
+// write, whether GitHub refused the cancel's token for its permissions
+// (422) or the cancel. A token
 // refused for another reason, such as the repository leaving the
 // installation, and a failed read, read as 429 for any rate limit and 0
 // otherwise: neither is the cancel's answer, so both are tried again.
-func (c *Client) Cancel(ctx context.Context, t Target, name string, id int64, run node.Run, job int64) registration.CancelAnswered {
+func (c *Client) Cancel(ctx context.Context, t Target, name string, id int64, repository string, run, job int64) registration.CancelAnswered {
 	answer := registration.CancelAnswered{Runner: name}
-	owner, repo, ok := strings.Cut(run.Repository, "/")
+	owner, repo, ok := strings.Cut(repository, "/")
 	if !ok {
 		answer.Status = http.StatusNotFound
 		return answer
@@ -104,11 +107,11 @@ func (c *Client) Cancel(ctx context.Context, t Target, name string, id int64, ru
 		}
 		return answer
 	}
-	if j.Status != "in_progress" || j.RunnerID != id || j.RunID != run.ID {
+	if j.Status != "in_progress" || j.RunnerID != id || j.RunID != run {
 		answer.Ended = true
 		return answer
 	}
-	cancel := fmt.Sprintf("%s/%d/cancel", runsPath(owner, repo), run.ID)
+	cancel := fmt.Sprintf("%s/%d/cancel", runsPath(owner, repo), run)
 	if _, err := c.do(ctx, cancelScope(repo), http.MethodPost, cancel, nil, nil); err != nil {
 		answer.Status = cancelStatus(err)
 		return answer

@@ -315,7 +315,7 @@ func syncDir(dir string) error {
 
 // migrations make the agent's schema, one version each. A change to the
 // stored form adds one, and a golden file of the version it makes.
-var migrations = []store.Migration{createV1, addRefusedAt, addSlotTargets, addRefusals, addAgentVersion, addSlotWaits}
+var migrations = []store.Migration{createV1, addRefusedAt, addSlotTargets, addRefusals, addAgentVersion, addSlotWaits, addDesktopAccount}
 
 // tooNew is what the operator can do about a database a newer Silkpool
 // wrote. The copy of the state folder made before upgrading isn't a way
@@ -357,6 +357,15 @@ func addAgentVersion(*sql.Tx) error { return nil }
 // preparation-stuck (#492). The bodies are JSON, and a slot without a
 // wait has none, so the tables don't change.
 func addSlotWaits(*sql.Tx) error { return nil }
+
+// addDesktopAccount makes version 7, whose node keeps its desktop
+// account while desktop jobs are off, can carry the turn-on of desktop
+// jobs from the Hub that the tray posts, and whose history can carry
+// forgetting the desktop account (ADR 0026). The bodies are JSON, and an
+// older node with desktop jobs on has their account as its desktop
+// account, one with them off has none, and one without the turn-on has
+// none to post, so the tables don't change.
+func addDesktopAccount(*sql.Tx) error { return nil }
 
 func createV1(tx *sql.Tx) error {
 	for _, name := range []string{"settings", "node"} {

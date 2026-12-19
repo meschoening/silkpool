@@ -100,7 +100,7 @@ Commands:
   budget [--memory|--cpus|--none]    Show or change the memory and CPU its slots may use.
   cache [on|off|empty] [flags]       Show or change the cache folder jobs keep between them.
   containers [on|off] [flags]        Show or change whether jobs may run containers (Linux).
-  desktop [on|off|auto] [flags]      Show or change desktop jobs, which open windows as you (macOS), or approve or deny one.
+  desktop [on|off|forget|auto]       Show or change desktop jobs, which open windows as you (macOS), or approve or deny one.
   enroll <code> [--name <name>]      Enroll this machine in a Hub. %[1]s
   remove [--force] [--yes] [--json]  Remove this machine from its Hub. %[1]s
   set-hub-url <url> [--json]         Point this node at its Hub's new URL. %[1]s

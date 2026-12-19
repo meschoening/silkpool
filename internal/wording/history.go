@@ -12,6 +12,7 @@ import (
 	"github.com/meschoening/silkpool/internal/node"
 	"github.com/meschoening/silkpool/internal/pool"
 	"github.com/meschoening/silkpool/internal/registration"
+	"github.com/meschoening/silkpool/internal/secret"
 )
 
 // The words of the Hub's history, as the dashboard's Activity lists it,
@@ -117,11 +118,19 @@ func (c Clock) History(e pool.Entry, name string) HistoryLine {
 		l.Text = fmt.Sprintf("Lost the target %s: the Hub can't see it on GitHub", Quote(x.Target))
 	case pool.RegainedTarget:
 		l.Text = fmt.Sprintf("Regained the target %s: the Hub can see it on GitHub again", Quote(x.Target))
+	case pool.RefusedTarget:
+		l.Text = fmt.Sprintf("Refused the target %s: %s, and Silkpool never serves a public repository", Quote(x.Target), refusal(x.Reason == pool.GroupAllowsPublic))
+	case pool.ServedTarget:
+		l.Text = fmt.Sprintf("Serving the target %s again: it no longer serves a public repository", Quote(x.Target))
 	case pool.StrandedRunCancelled:
-		// The text says who did it.
+		// The text says who did it. A repository whose name was scrubbed
+		// has no page at the name shown, so the run gets no link.
 		l.Text = fmt.Sprintf("Silkpool cancelled run %d in %s: its job was still running on GitHub %s after %s had gone from %s, with no result reported",
 			x.Run.ID, x.Run.Repository, Duration(registration.StrandedAfter), x.Runner, name)
-		l.From, l.Link = "", x.Run.Link()
+		l.From = ""
+		if !strings.Contains(x.Run.Repository, secret.Redacted) {
+			l.Link = x.Run.Link()
+		}
 	case pool.CodeMade:
 		l.Text = "Made enrollment code " + x.Code
 	case pool.CodeRevoked:
@@ -216,7 +225,7 @@ func command(c node.AppliedCommand) string {
 			return "Containers turned on"
 		}
 		return "Containers turned off"
-	case availability.SetDesktop, availability.SetDesktopAuto:
+	case availability.SetDesktop, availability.SetDesktopAuto, availability.ForgetDesktop:
 		return desktopCommand(x)
 	}
 	return fmt.Sprintf("Applied %T", c.Event)

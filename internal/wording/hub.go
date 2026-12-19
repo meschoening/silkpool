@@ -243,3 +243,29 @@ func Serves(org, visibility string, repos []string) string {
 	}
 	return strings.Join(repos, ", ")
 }
+
+// StoppedWatchingCommand is what Ctrl+C prints while a node command is
+// followed. It claims no more than it knows: not that the command
+// reached the node, nor a page that shows what came of it, as the
+// dashboard shows only a node's last command, and the node may be
+// removed or renamed.
+func StoppedWatchingCommand(name string) string {
+	return fmt.Sprintf("Stopped watching before seeing a reply from %s, so the CLI can't tell whether the command applied.", name)
+}
+
+// HubDesktopOn says what turning a Mac's desktop jobs on from the Hub
+// means, as account, its desktop account (ADR 0026), and when the tray
+// says so: a turn-on while they were already on changes nothing, and the
+// tray says nothing of it. The tray runs only in an administrator's
+// session, as the agent admits no other.
+func HubDesktopOn(account string) string {
+	return fmt.Sprintf("Its jobs that open windows run as %s, in their own session, once %s is signed in at the console. When the Hub turns them on from off, Silkpool's tray says so in an administrator's session at the Mac, the only kind it runs in.", account, account)
+}
+
+// CantFollowCommand says the Hub can no longer tell what came of a
+// command it sent the node named name. It gives no reason: the Hub may
+// have sent another since, or restarted, and only knows the node's kept
+// replies don't hold it.
+func CantFollowCommand(name string) string {
+	return fmt.Sprintf("The Hub can't tell whether %s applied this command.", name)
+}

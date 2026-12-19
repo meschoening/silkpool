@@ -87,14 +87,16 @@ func (a *applying) record(e Event) {
 			rec.Phase = dropped
 		}
 	case TargetLost:
-		a.targetLost(e.Target)
+		a.stopTarget(e.Target, func(rec *Record) { rec.Lost = true })
+	case TargetRefused:
+		a.stopTarget(e.Target, func(rec *Record) { rec.TargetRefused = true })
 	case Removing:
 		a.removing(e.Node)
 	case Listed:
 		a.listed(e)
 	case JobFound:
 		if rec := a.find(e.Runner); rec != nil && rec.Stranding == Finding {
-			rec.Stranding, rec.Run, rec.Job = Found, e.Run, e.Job
+			rec.Stranding, rec.Run, rec.Repository, rec.Job = Found, e.Run, e.Repository, e.Job
 		}
 	case JobNotFound:
 		if rec := a.find(e.Runner); rec != nil && rec.Stranding == Finding {
@@ -157,8 +159,10 @@ func (a *applying) disconnected(node string) {
 		}
 		// Only a report on its next connection shows the runner gone
 		// again, so a lookup out or waiting to go is over: its answer
-		// changes nothing, and the Hub drops one still waiting.
-		rec.Relay, rec.GoneAt = false, time.Time{}
+		// changes nothing, and the Hub drops one still waiting. A grant
+		// sent on this connection can no longer arrive, so that report
+		// shows it gone though none listed it.
+		rec.Relay, rec.GoneAt, rec.EarlierLink = false, time.Time{}, true
 		if rec.Stranding == Finding || rec.Stranding == Found {
 			rec.Stranding = NotStranded
 		}
@@ -214,15 +218,17 @@ func (a *applying) reported(e Reported) {
 		}
 		// The node's own report is the evidence that a stale record's
 		// runner is gone (ADR 0024), from its first report that no longer
-		// lists it until one that does. A slot drops its runner from the
-		// report as its reset begins, and only the reset ends what's left
-		// of it, so while its slot is still resetting, the report shows
-		// nothing gone yet.
+		// lists it until one that does. One that never listed it counts
+		// only once its grant can no longer arrive: until then, its
+		// listener may be starting just now. A slot drops its runner from
+		// the report as its reset begins, and only the reset ends what's
+		// left of it, so while its slot is still resetting, the report
+		// shows nothing gone yet.
 		if rec.Phase == Stale {
 			switch {
 			case slices.Contains(hosted, rec.Name):
 				rec.GoneAt = time.Time{}
-			case rec.GoneAt.IsZero() && rec.Hosted && !resetting[rec.Slot]:
+			case rec.GoneAt.IsZero() && (rec.Hosted || rec.EarlierLink) && !resetting[rec.Slot]:
 				rec.GoneAt = a.now
 			}
 		}
@@ -266,7 +272,7 @@ func (a *applying) retireRequested(e RetireRequested) {
 	}
 	rec.Relay = true
 	a.delete(rec)
-	if rec.Phase == Delivering && !rec.Lost {
+	if rec.Phase == Delivering && !rec.stopped() {
 		// It arrived, and the node turned it down without hosting it, so
 		// the Hub finishes the DELETE itself.
 		a.stale(rec)
@@ -274,13 +280,13 @@ func (a *applying) retireRequested(e RetireRequested) {
 }
 
 // generated records rec's id, and grants it if the connection that
-// asked for it is still there and its target isn't lost.
+// asked for it is still there and its target isn't lost or refused.
 func (a *applying) generated(rec *Record, id int64) {
 	rec.ID = id
 	switch {
 	case rec.Phase == Abandoned:
 		a.stale(rec)
-	case rec.Lost:
+	case rec.stopped():
 		a.emit(GrantFailed{Node: rec.Node, Slot: rec.Slot, Reason: node.GitHubRefused})
 		a.stale(rec)
 	default:
@@ -316,7 +322,7 @@ func (a *applying) generateFailed(rec *Record, e GenerateFailed) {
 func (a *applying) outdated(node string) {
 	for i := range a.r.Runners {
 		rec := &a.r.Runners[i]
-		if rec.Node != node || rec.Lost || rec.Phase == Abandoned || rec.Phase == Stale || rec.Phase == dropped {
+		if rec.Node != node || rec.stopped() || rec.Phase == Abandoned || rec.Phase == Stale || rec.Phase == dropped {
 			continue
 		}
 		rec.Retiring, rec.Attempts = true, 0
@@ -327,9 +333,10 @@ func (a *applying) outdated(node string) {
 }
 
 // stale marks rec's registration stale, and deletes it. One in a lost
-// target can't be deleted, and its listener is gone, so it's dropped.
+// target can't be deleted, nor is one in a refused target, and its
+// listener is gone, so it's dropped.
 func (a *applying) stale(rec *Record) {
-	if rec.Lost {
+	if rec.stopped() {
 		rec.Phase = dropped
 		return
 	}
@@ -339,16 +346,22 @@ func (a *applying) stale(rec *Record) {
 	}
 }
 
-// targetLost marks the target's records lost: the Hub sends no DELETE of
-// its own for them again, has their nodes stop them, and drops each once
-// its node no longer hosts it.
-func (a *applying) targetLost(target string) {
+// stopTarget marks the records of a lost or refused target, with mark:
+// the Hub sends no DELETE of its own for them again, has their nodes
+// stop them, busy or not, and drops each once its node no longer hosts
+// it. It looks for no stranded job on them again, and drops a lookup
+// waiting to go (ADR 0024); a cancel already out is answered as before.
+func (a *applying) stopTarget(target string, mark func(*Record)) {
 	for i := range a.r.Runners {
 		rec := &a.r.Runners[i]
 		if rec.Target != target || rec.Phase == dropped {
 			continue
 		}
-		rec.Lost, rec.Retiring, rec.RetryAt = true, false, time.Time{}
+		mark(rec)
+		rec.Retiring, rec.RetryAt = false, time.Time{}
+		if rec.Stranding == Finding || rec.Stranding == Found {
+			rec.Stranding = NotStranded
+		}
 		switch {
 		case rec.Phase == Stale && rec.Revive != Waiting:
 			// Its node, being removed, may still host it, connected or
@@ -361,28 +374,34 @@ func (a *applying) targetLost(target string) {
 	a.stopLost(func(rec Record) bool { return rec.Target == target })
 }
 
-// LostRunners returns node's runners in lost targets that it may still
-// host, in the order they were requested. The Hub can't delete them, so
+// stopped reports whether rec's target was lost or refused while the
+// Hub held rec: its node stops it, and the Hub sends no DELETE of its
+// own for it. Neither mark is ever cleared: a regained target, or one
+// the Hub serves again, gets new runners.
+func (rec Record) stopped() bool { return rec.Lost || rec.TargetRefused }
+
+// LostRunners returns node's runners in lost or refused targets that it
+// may still host, in the order they were requested. The Hub can't delete them, so
 // its "removed" answer names them, and the node stops them itself, as
 // it does StopLostRunners. Their records stay until the node's report
 // shows them gone, which a tombstone's never does.
 func (r Records) LostRunners(node string) []string {
 	var runners []string
 	for _, rec := range r.Runners {
-		if rec.Node == node && rec.Lost && (rec.Phase == Delivering || rec.Phase == Live) {
+		if rec.Node == node && rec.stopped() && (rec.Phase == Delivering || rec.Phase == Live) {
 			runners = append(runners, rec.Name)
 		}
 	}
 	return runners
 }
 
-// stopLost sends each connected node StopLostRunners for its lost
-// runners that match and that it may host.
+// stopLost sends each connected node StopLostRunners for its runners in
+// lost or refused targets that match and that it may host.
 func (a *applying) stopLost(match func(Record) bool) {
 	var nodes []string
 	runners := map[string][]string{}
 	for _, rec := range a.r.Runners {
-		if _, ok := a.r.Connected[rec.Node]; !ok || !rec.Lost || !match(rec) ||
+		if _, ok := a.r.Connected[rec.Node]; !ok || !rec.stopped() || !match(rec) ||
 			rec.Phase != Delivering && rec.Phase != Live {
 			continue
 		}
@@ -401,7 +420,7 @@ func (a *applying) stopLost(match func(Record) bool) {
 // A lost target's runner can't be deleted, and the node may still host
 // it, connected or not, so its reports decide, as they did before: one
 // on its way stays on its way. So do those of a runner whose target is
-// lost later.
+// lost later. A refused target's runner is left the same way.
 func (a *applying) removing(node string) {
 	if c, ok := a.r.Connected[node]; ok {
 		c.Removing = true
@@ -418,7 +437,7 @@ func (a *applying) removing(node string) {
 		case Minting:
 			rec.Phase = Abandoned
 		case Delivering, Live:
-			if !rec.Lost {
+			if !rec.stopped() {
 				phase := rec.Phase
 				a.stale(rec)
 				rec.Revive = phase
@@ -497,8 +516,9 @@ func (a *applying) name(prefix string, random uint32) string {
 // the result if it asked for it, and otherwise only a 204 of the Hub's
 // own, as "stop runner X". The Hub retries its own DELETEs, except that
 // a runner it's retiring that GitHub refuses (422) keeps its job. A lost
-// target's runner the node turned down without hosting it can't be
-// deleted, so it's gone once the node has its answer.
+// or refused target's runner the node turned down without hosting it is
+// gone once the node has its answer: the Hub sends no DELETE of its own
+// for it.
 func (a *applying) deleted(rec *Record, e Deleted) {
 	rec.Deleting, rec.Refused = false, e.Status == 422
 	own := rec.Phase == Stale || rec.Retiring
@@ -510,7 +530,7 @@ func (a *applying) deleted(rec *Record, e Deleted) {
 	switch {
 	case e.Status == 204 || e.Status == 404 && e.TargetVisible:
 		rec.Phase = dropped
-	case relayed && rec.Lost && rec.Phase == Delivering:
+	case relayed && rec.stopped() && rec.Phase == Delivering:
 		rec.Phase = dropped
 	case rec.Retiring && e.Status == 422:
 		rec.Retiring = false
@@ -583,10 +603,12 @@ func (r Records) lookupAt(rec Record) time.Time {
 }
 
 // evident reports whether the evidence rule's conditions on GitHub's
-// DELETE and the node's report hold for rec, leaving out the time.
+// DELETE and the node's report hold for rec, leaving out the time. A
+// lost or refused target's record never meets them, so the Hub never
+// looks up or cancels a job there.
 func (r Records) evident(rec Record) bool {
 	_, connected := r.Connected[rec.Node]
-	return connected && rec.Phase == Stale && !rec.Lost && rec.ID != 0 && rec.Refused && !rec.GoneAt.IsZero()
+	return connected && rec.Phase == Stale && !rec.stopped() && rec.ID != 0 && rec.Refused && !rec.GoneAt.IsZero()
 }
 
 // strand takes rec's stranded job a step on: it looks for the job once
@@ -605,7 +627,7 @@ func (a *applying) strand(rec *Record) {
 			rec.Stranding = NotStranded
 		case !rec.Deleting:
 			rec.Stranding = Cancelling
-			a.emit(CancelRun{Node: rec.Node, Runner: rec.Name, ID: rec.ID, Target: rec.Target, Run: rec.Run, Job: rec.Job})
+			a.emit(CancelRun{Node: rec.Node, Runner: rec.Name, ID: rec.ID, Target: rec.Target, Run: rec.Run, Repository: rec.Repository, Job: rec.Job})
 		}
 	}
 }
@@ -632,7 +654,7 @@ func (a *applying) cancelAnswered(rec *Record, e CancelAnswered) {
 	case e.Status == 202:
 		rec.Stranding, rec.Checks = Settled, 0
 		a.emit(RunCancelled{Node: rec.Node, Runner: rec.Name, Run: rec.Run})
-		if rec.Phase == Stale && !rec.Lost && rec.ID != 0 {
+		if rec.Phase == Stale && !rec.stopped() && rec.ID != 0 {
 			rec.Attempts = 0
 			a.delete(rec)
 		}

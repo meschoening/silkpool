@@ -93,15 +93,19 @@
 {{- end}}
 </div>{{end}}
 
-{{/* A Mac's Desktop jobs row: the setting in words, then Turn desktop jobs off, and, while they run without asking, Ask before each job; or, while they're off, that only the Mac itself turns them on. The page never turns them on (ADR 0022). Any other node has none. */}}
+{{/* A Mac's Desktop jobs row: the setting in words, then Turn desktop jobs off, and, while they run without asking, Ask before each job; or, while they're off and the Mac has a desktop account, Turn desktop jobs on, as it, and what that means; or, while it has none, that they're set up at the Mac. The page never names or forgets the account, or runs them without asking (ADR 0026). Any other node has none. */}}
 {{define "desktop"}}{{if .Desktop.Mac}}
 <div class="stack" data-key="desktop"><div class="row sh"><h2 class="h2">Desktop jobs</h2>
-{{- if .Desktop.On}}<form method="post" action="{{.Node.Post}}/desktop"><input type="hidden" name="do" value="off"><button class="btn is-sm"{{if .Node.Locked}} disabled{{end}}>Turn desktop jobs off</button></form>{{end}}</div>
+{{- if .Desktop.On}}<form method="post" action="{{.Node.Post}}/desktop"><input type="hidden" name="do" value="off"><input type="hidden" name="node" value="{{.Desktop.NodeID}}"><button class="btn is-sm"{{if .Node.Locked}} disabled{{end}}>Turn desktop jobs off</button></form>
+{{- else if .Desktop.CanTurnOn}}<form method="post" action="{{.Node.Post}}/desktop"><input type="hidden" name="do" value="on"><input type="hidden" name="node" value="{{.Desktop.NodeID}}"><input type="hidden" name="revision" value="{{.Revision}}"><button class="btn is-sm"{{if .Node.Locked}} disabled{{end}}>Turn desktop jobs on</button></form>{{end}}</div>
 <p class="meta">{{.Desktop.Line}}</p>
 {{- if .Desktop.Auto}}
-<form class="btns" method="post" action="{{.Node.Post}}/desktop"><input type="hidden" name="do" value="auto-off"><button class="lnk"{{if .Node.Locked}} disabled{{end}}>Ask before each job instead</button></form>
+<form class="btns" method="post" action="{{.Node.Post}}/desktop"><input type="hidden" name="do" value="auto-off"><input type="hidden" name="node" value="{{.Desktop.NodeID}}"><button class="lnk"{{if .Node.Locked}} disabled{{end}}>Ask before each job instead</button></form>
 {{- end}}
-{{- with .Desktop.OnHere}}
+{{- with .Desktop.About}}
+<p class="meta">{{.}}</p>
+{{- end}}
+{{- with .Desktop.SetUp}}
 <p class="meta">{{.}}</p>
 {{- end}}
 </div>{{end}}{{end}}

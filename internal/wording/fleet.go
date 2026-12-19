@@ -292,6 +292,39 @@ func TargetLost(c Clock, since time.Time) string {
 	return fmt.Sprintf("Lost since %s: the Hub can't see it on GitHub. Its runners stop until the App's installation covers it again.", c.When(since))
 }
 
+// TargetRefused says the Hub refuses a target since since, as it may
+// serve a public repository: its runner group allows public
+// repositories, for an organization target's (group), or else its
+// repository is public. It says what gets it served again.
+func TargetRefused(c Clock, since time.Time, group bool) string {
+	return fmt.Sprintf("Refused since %s: %s", c.When(since), refused(group))
+}
+
+// RefusedSince is TargetRefused for a line already labelled refused, as
+// the Hub's CLI prints it.
+func RefusedSince(c Clock, since time.Time, group bool) string {
+	return fmt.Sprintf("Since %s: %s", c.When(since), refused(group))
+}
+
+// refused says why the Hub refuses a target, what it did, and what gets
+// it served again.
+func refused(group bool) string {
+	fix := "Make the repository private again"
+	if group {
+		fix = "Turn off Allow public repositories for the runner group in the organization's settings"
+	}
+	return fmt.Sprintf("%s, and Silkpool never serves a public repository. Its runners were stopped, busy or not. %s, and the Hub serves it again at its next check.", refusal(group), fix)
+}
+
+// refusal says why the Hub refuses a target, for an organization
+// target's runner group (group) or a repository target's repository.
+func refusal(group bool) string {
+	if group {
+		return "its runner group allows public repositories"
+	}
+	return "its repository is public"
+}
+
 // UnknownRunsOn is what a node's page says in place of its runs-on line
 // while its platform is unknown.
 const UnknownRunsOn = "It has no runs-on line while its platform is unknown: the Hub mints it no runners."

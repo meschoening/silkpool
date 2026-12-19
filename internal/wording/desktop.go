@@ -10,14 +10,22 @@ import (
 
 // Desktop jobs' words are from "Let a Mac node offer slots in a
 // signed-in desktop session, for jobs that open windows" (#382), recorded
-// as ADR 0022: the Desktop jobs line the CLI's status, the dashboard's
-// node page and the tray show on a Mac, the question a waiting desktop
-// job asks, and history's lines for its commands and answers.
+// as ADR 0022, and turned on and off from anywhere once the Mac has a
+// desktop account (ADR 0026): the Desktop jobs line the CLI's status,
+// the dashboard's node page and the tray show on a Mac, the question a
+// waiting desktop job asks, and history's lines for its commands and
+// answers.
 
-// DesktopSetting is a node's desktop jobs in words: "off", "on as max,
-// asking before each job", or "on as max, running each job without
-// asking".
+// DesktopSetting is a node's desktop jobs in words: "off", "off, with
+// max as their desktop account", "on as max, asking before each job", or
+// "on as max, running each job without asking".
 func DesktopSetting(d availability.Desktop) string {
+	if !d.On && d.Account != "" && d.Auto {
+		return "off, with " + d.Account + " as their desktop account, running each job without asking once on"
+	}
+	if !d.On && d.Account != "" {
+		return "off, with " + d.Account + " as their desktop account"
+	}
 	if !d.On {
 		return "off"
 	}
@@ -27,14 +35,22 @@ func DesktopSetting(d availability.Desktop) string {
 	return "on as " + d.Account + ", asking before each job"
 }
 
-// Desktop is a Mac node's Desktop jobs line: off, or on as the account
-// they run as, in which slot, whether each job asks first, and, while
-// that account isn't signed in at the console, that the slot waits for
-// it. "Desktop jobs: on as max, in slot 1 · each job waits for your
+// Desktop is a Mac node's Desktop jobs line: off, naming the desktop
+// account they'd be turned on again as, if the Mac has one, or on as the
+// account they run as, in which slot, whether each job asks first, and,
+// while that account isn't signed in at the console, that the slot waits
+// for it. "Desktop jobs: on as max, in slot 1 · each job waits for your
 // approval".
 func (v View) Desktop() string {
 	n := v.Node
 	d := n.Availability.Desktop
+	if !d.On && d.Account != "" {
+		line := fmt.Sprintf("Desktop jobs: off · %s is their desktop account, so they can be turned on again as %s from the Mac or the Hub", d.Account, d.Account)
+		if d.Auto {
+			line += ". Once on, they run without asking."
+		}
+		return line
+	}
 	if !d.On {
 		return "Desktop jobs: off · jobs that open windows can't run here"
 	}
@@ -50,9 +66,38 @@ func (v View) Desktop() string {
 	return line
 }
 
-// DesktopOnHere says where desktop jobs are turned on, which the
-// dashboard can't do: at the Mac itself (ADR 0022).
-const DesktopOnHere = "Only the Mac itself turns them on, from its menu bar app or with silkpool desktop on, since their jobs run as a person there."
+// DesktopSetUpAtMac says where desktop jobs are set up, which the
+// dashboard can't do while the Mac has no desktop account: at the Mac
+// itself, which names the account (ADR 0026).
+const DesktopSetUpAtMac = "Set them up at the Mac first, from its menu bar app or with silkpool desktop on, since their jobs run as a person there. Once it has a desktop account, they can be turned on and off here."
+
+// DesktopOnFromHub says what turning desktop jobs on from the dashboard
+// means, as account, the Mac's desktop account (ADR 0026).
+func DesktopOnFromHub(account string) string {
+	return fmt.Sprintf("Turning them on runs jobs that open windows as %s, in their own session, where they can read and change %s's files. Silkpool's tray says they were turned on from the Hub, in an administrator's session at the Mac.", account, account)
+}
+
+// DesktopOffLeaves says what turning desktop jobs off at the Mac leaves:
+// its desktop account, as which the Hub can turn them on again, until
+// it's forgotten (ADR 0026).
+func DesktopOffLeaves(account string) string {
+	if account == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s is still their desktop account, so the Hub can turn them on again as %s. To stop that, run silkpool desktop forget.", account, account)
+}
+
+// TrayDesktopOffLeaves is DesktopOffLeaves in the tray's words, which
+// forgets the account with its own button.
+func TrayDesktopOffLeaves(account string) string {
+	if account == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s is still their desktop account, so the Hub can turn them on again as %s. To stop that, choose Forget %s, or run silkpool desktop forget.", account, account, account)
+}
+
+// DesktopForgotten says what forgetting the desktop account did.
+const DesktopForgotten = "Desktop jobs are off, and this Mac has no desktop account, so the Hub can't turn them on. Set them up again with silkpool desktop on."
 
 // TrayDesktopWarning says what turning desktop jobs on from the tray
 // means, as account, who is signed in at the console.
@@ -156,6 +201,8 @@ func desktopCommand(e availability.Event) string {
 			return "Desktop jobs set to run without asking"
 		}
 		return "Desktop jobs set to ask before each job"
+	case availability.ForgetDesktop:
+		return "Desktop account forgotten, and desktop jobs turned off"
 	}
 	return ""
 }
@@ -189,4 +236,13 @@ func DesktopNotification(job, account string) (title, body string) {
 		job = "A desktop job"
 	}
 	return job + " waits for your approval", fmt.Sprintf("Once approved, it runs as %s. Open Silkpool to approve or deny it.", account)
+}
+
+// RemoteDesktopNotification is the tray's notification that desktop
+// jobs were turned on from the Hub, as account, the Mac's desktop
+// account (ADR 0026): its title and body. It says only "from the Hub":
+// whoever the Hub says asked is the Hub's word alone, which history
+// keeps.
+func RemoteDesktopNotification(account string) (title, body string) {
+	return "Desktop jobs were turned on from the Hub", fmt.Sprintf("They were turned on as %s, without asking here. Jobs that open windows run as %s while they're signed in at the console. Open Silkpool to turn them off, or to forget %s.", account, account, account)
 }

@@ -177,6 +177,18 @@ func (c *Client) Group(ctx context.Context, t Target) (Group, error) {
 	return c.served(ctx, t, g)
 }
 
+// GroupSetting reads an organization target's runner group alone, in
+// one request: unlike Group, it never lists the repositories the group
+// serves. The Hub's check of its targets reads it to tell whether the
+// group allows public repositories.
+func (c *Client) GroupSetting(ctx context.Context, t Target) (Group, error) {
+	var g group
+	if _, err := c.do(ctx, t.scope(), http.MethodGet, t.group(), nil, &g); err != nil {
+		return Group{}, err
+	}
+	return Group{ID: g.ID, Name: g.Name, Visibility: g.Visibility, AllowsPublic: g.AllowsPublic}, nil
+}
+
 // RunnerGroups lists org's runner groups, each with the repositories it
 // serves when it serves only selected ones, for the operator to choose a
 // target from.

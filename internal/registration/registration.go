@@ -64,8 +64,14 @@ type Record struct {
 	// then it's named in the Hub's "removed" answer to the node, which
 	// stops it itself.
 	Lost bool
+	// TargetRefused reports that its target was refused: it may serve a
+	// public repository. The Hub treats it as a lost target's: it sends
+	// no DELETE of its own for it, never looks for a stranded job on it,
+	// and has its node stop it, busy or not. Lost and TargetRefused are
+	// marked apart, so the history and the logs keep why.
+	TargetRefused bool
 	// Revive is the phase a stale record goes back to if its target is
-	// lost: for one that went stale because its node is being removed,
+	// lost or refused: for one that went stale because its node is being removed,
 	// which a tombstone still is, the phase it would have now, Delivering
 	// or Live, since its node may still host it. A lost target then keeps
 	// it until its node's report shows it gone. For every other stale
@@ -85,15 +91,26 @@ type Record struct {
 	// The backstop for a stranded job (ADR 0024). GoneAt is when its
 	// node's own report first showed it gone, on the node's connection
 	// now, or zero. Only a report sets it: one that no longer lists the
-	// runner as hosted, though an earlier one did (Hosted), with its slot
-	// no longer resetting, while the record is stale. A report
-	// that lists it again, and the node's disconnecting, clear it, so the
-	// Hub never cancels on a time it restored from its store alone.
+	// runner as hosted, though an earlier one did (Hosted) or its grant
+	// can no longer arrive (EarlierLink), with its slot no longer
+	// resetting, while the record is stale. A report that lists it again,
+	// and the node's disconnecting, clear it, so the Hub never cancels on
+	// a time it restored from its store alone.
 	GoneAt time.Time
 	// Hosted reports that a report of its node has listed it as hosted.
 	// A report that doesn't list a runner the node never hosted, as one
 	// sent before its grant arrived, shows nothing gone.
 	Hosted bool
+	// EarlierLink reports that the record dates from before its node's
+	// connection now: the node has disconnected, or the Hub restarted,
+	// since it was made. A grant is sent only on the connection it was
+	// asked for on, and each side drops what comes on one that has
+	// ended, so its grant either reached the node before that connection
+	// ended or never will. A report on a later connection that doesn't
+	// list it shows it gone, though none ever listed it. The Hub doesn't
+	// save it: every Connected sets it on its node's records, before any
+	// report on that connection counts.
+	EarlierLink bool
 	// Refused reports that GitHub refused its latest DELETE (422): it
 	// counts the runner busy.
 	Refused bool
@@ -104,6 +121,13 @@ type Record struct {
 	Stranding Stranding
 	Run       node.Run
 	Job       int64
+	// Repository is Run's repository as GitHub names it, owner/name,
+	// which the cancel's requests use: Run's is scrubbed (package
+	// secret), for showing. It isn't stored, and needn't be: a Hub start
+	// has every job that isn't Settled looked for afresh, as a node's
+	// disconnecting has a Found one, so no cancel names a repository
+	// restored from the store.
+	Repository string
 	// Checks counts the failed lookups and cancels of the job, and
 	// CheckAt is when to try again, or zero if no retry is due.
 	Checks  int

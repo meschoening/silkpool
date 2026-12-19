@@ -11,6 +11,7 @@ import (
 	"github.com/meschoening/silkpool/internal/github"
 	"github.com/meschoening/silkpool/internal/hubstore"
 	"github.com/meschoening/silkpool/internal/node"
+	"github.com/meschoening/silkpool/internal/pool"
 )
 
 // Targets are written as "Name the CLI and define its commands" has it:
@@ -44,6 +45,11 @@ type Target struct {
 	// Lost is when it became a lost target, or zero while the Hub can see
 	// it on GitHub.
 	Lost time.Time `json:"lost,omitzero"`
+	// Refused is when it became a refused target, or zero while the Hub
+	// serves it, and RefusedFor why: RefusedRepositoryPublic or
+	// RefusedGroupAllowsPublic.
+	Refused    time.Time `json:"refused,omitzero"`
+	RefusedFor string    `json:"refused_for,omitempty"`
 	// Nodes are the names of the nodes that use it, and RunsOn a runs-on
 	// line for each OS and architecture among them.
 	Nodes  []string `json:"nodes,omitempty"`
@@ -52,6 +58,23 @@ type Target struct {
 	// now, or nil, with why in GroupFailed, if GitHub didn't answer.
 	Group       *Group `json:"group,omitempty"`
 	GroupFailed string `json:"group_failed,omitempty"`
+}
+
+// Why the Hub refuses a target, as Target's RefusedFor has it.
+const (
+	RefusedRepositoryPublic  = "repository-public"
+	RefusedGroupAllowsPublic = "group-allows-public"
+)
+
+// refusedFor returns r as Target's RefusedFor has it.
+func refusedFor(r pool.Refusal) string {
+	switch r {
+	case pool.RepositoryPublic:
+		return RefusedRepositoryPublic
+	case pool.GroupAllowsPublic:
+		return RefusedGroupAllowsPublic
+	}
+	return ""
 }
 
 // A Group is a runner group and what it serves: "all" of the
@@ -401,8 +424,12 @@ func targetOf(h hubstore.Hub, t hubstore.Target) Target {
 	if t.GitHub.IsOrganization() {
 		out.Kind = Organization
 	}
-	if lost := h.Pool.Targets[t.Key].Lost; !lost.IsZero() {
-		out.Lost = lost.UTC()
+	pt := h.Pool.Targets[t.Key]
+	if !pt.Lost.IsZero() {
+		out.Lost = pt.Lost.UTC()
+	}
+	if !pt.Refused.IsZero() {
+		out.Refused, out.RefusedFor = pt.Refused.UTC(), refusedFor(pt.RefusedFor)
 	}
 	var platforms []string
 	for _, n := range h.Pool.Nodes {

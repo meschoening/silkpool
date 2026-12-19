@@ -20,7 +20,7 @@ import (
 
 // migrations make the Hub's schema, one version each. A change to the
 // stored form adds one, and a golden file of the version it makes.
-var migrations = []store.Migration{createV1, addRefusedAt, addSlotTargets, addAuthorized, addAgentVersion, addSlotWaits}
+var migrations = []store.Migration{createV1, addRefusedAt, addSlotTargets, addAuthorized, addAgentVersion, addSlotWaits, addRefusedTargets, addDesktopAccount}
 
 // tooNew is what the operator can do about a database a newer Silkpool
 // wrote. The copy of the state folder made before upgrading is the
@@ -69,6 +69,21 @@ func addAgentVersion(*sql.Tx) error { return nil }
 // without a wait has none, and a record without the backstop none under
 // way, so the tables don't change.
 func addSlotWaits(*sql.Tx) error { return nil }
+
+// addRefusedTargets makes version 7, whose targets can carry when the
+// Hub refused them and why, whose runner records can carry that their
+// target was refused, and whose history refused targets and those
+// served again (#499). The bodies are JSON, and a target or record
+// without them isn't refused, so the tables don't change.
+func addRefusedTargets(*sql.Tx) error { return nil }
+
+// addDesktopAccount makes version 8, whose nodes' mirrors keep their
+// desktop account while desktop jobs are off, and can carry the turn-on
+// of desktop jobs from the Hub, and whose history can carry forgetting
+// the desktop account (ADR 0026). The bodies are JSON, and an older
+// mirror with desktop jobs on has their account as its desktop account,
+// one with them off has none, so the tables don't change.
+func addDesktopAccount(*sql.Tx) error { return nil }
 
 func createV1(tx *sql.Tx) error {
 	for _, name := range tableNames {
@@ -151,6 +166,9 @@ type storedTarget struct {
 	Added      string        `json:"added,omitempty"`
 	Version    storedVersion `json:"runner_version,omitzero"`
 	Lost       string        `json:"lost,omitempty"`
+	// Refused is when it became a refused target, and RefusedFor why.
+	Refused    string `json:"refused,omitempty"`
+	RefusedFor string `json:"refused_for,omitempty"`
 }
 
 // storedVersion is a target's runner version: the release, and the
@@ -241,19 +259,21 @@ type storedCode struct {
 }
 
 type storedRecord struct {
-	Node     string `json:"node"`
-	Slot     int    `json:"slot"`
-	Target   string `json:"target"`
-	Desktop  bool   `json:"desktop,omitempty"`
-	ID       int64  `json:"id,omitempty"`
-	Phase    string `json:"phase"`
-	Lost     bool   `json:"lost,omitempty"`
-	Revive   string `json:"revive,omitempty"`
-	Retiring bool   `json:"retiring,omitempty"`
-	Deleting bool   `json:"deleting,omitempty"`
-	Relay    bool   `json:"relay,omitempty"`
-	Attempts int    `json:"attempts,omitempty"`
-	RetryAt  string `json:"retry_at,omitempty"`
+	Node    string `json:"node"`
+	Slot    int    `json:"slot"`
+	Target  string `json:"target"`
+	Desktop bool   `json:"desktop,omitempty"`
+	ID      int64  `json:"id,omitempty"`
+	Phase   string `json:"phase"`
+	Lost    bool   `json:"lost,omitempty"`
+	// TargetRefused: its target was refused, as Lost is for a lost one.
+	TargetRefused bool   `json:"target_refused,omitempty"`
+	Revive        string `json:"revive,omitempty"`
+	Retiring      bool   `json:"retiring,omitempty"`
+	Deleting      bool   `json:"deleting,omitempty"`
+	Relay         bool   `json:"relay,omitempty"`
+	Attempts      int    `json:"attempts,omitempty"`
+	RetryAt       string `json:"retry_at,omitempty"`
 	// The backstop for a stranded job (ADR 0024): whether its node's
 	// report has listed it, when one showed it gone, whether GitHub refused its latest DELETE, how far
 	// the Hub is with the job, the job's run and ID, and its failed
@@ -291,6 +311,11 @@ var (
 	})
 	// revivePhases are a stale record's Revive: none, or the phase it
 	// goes back to if its target is lost.
+	refusals = store.NewCodes("target refusal", map[pool.Refusal]string{
+		0:                      "",
+		pool.RepositoryPublic:  "repository-public",
+		pool.GroupAllowsPublic: "group-allows-public",
+	})
 	revivePhases = store.NewCodes("registration revive phase", map[registration.Phase]string{
 		registration.Waiting:    "",
 		registration.Delivering: "delivering",
@@ -370,9 +395,11 @@ func rows(h Hub) (map[string][]store.Row, error) {
 				version.SHA256[string(p)] = sum
 			}
 		}
+		pt := h.Pool.Targets[target.Key]
 		t["targets"] = append(t["targets"], e.row(target.Key, storedTarget{
 			Connection: target.Connection, Owner: g.Owner, Repo: g.Repo, RepoID: g.RepoID, Group: g.Group,
-			Added: store.Stamp(target.Added), Version: version, Lost: store.Stamp(h.Pool.Targets[target.Key].Lost),
+			Added: store.Stamp(target.Added), Version: version, Lost: store.Stamp(pt.Lost),
+			Refused: store.Stamp(pt.Refused), RefusedFor: code(&e, refusals, pt.RefusedFor),
 		}))
 	}
 	for _, n := range h.Pool.Nodes {
@@ -396,7 +423,7 @@ func rows(h Hub) (map[string][]store.Row, error) {
 	for _, r := range h.Records.Runners {
 		t["runners"] = append(t["runners"], e.row(r.Name, storedRecord{
 			Node: r.Node, Slot: r.Slot, Target: r.Target, Desktop: r.Desktop, ID: r.ID, Phase: code(&e, recordPhases, r.Phase),
-			Lost: r.Lost, Revive: code(&e, revivePhases, r.Revive), Retiring: r.Retiring, Deleting: r.Deleting, Relay: r.Relay,
+			Lost: r.Lost, TargetRefused: r.TargetRefused, Revive: code(&e, revivePhases, r.Revive), Retiring: r.Retiring, Deleting: r.Deleting, Relay: r.Relay,
 			Attempts: r.Attempts, RetryAt: store.Stamp(r.RetryAt),
 			Hosted: r.Hosted, GoneAt: store.Stamp(r.GoneAt), Refused: r.Refused, Stranding: code(&e, strandings, r.Stranding),
 			Run: store.Run(r.Run), Job: r.Job, Checks: r.Checks, CheckAt: store.Stamp(r.CheckAt),
@@ -539,6 +566,8 @@ type storedHubHappening struct {
 	// A sign-in's remote address, and a refused one's GitHub login.
 	Address string `json:"address,omitempty"`
 	Login   string `json:"login,omitempty"`
+	// Why a target was refused.
+	Reason string `json:"reason,omitempty"`
 	// A stranded job's runner, and the run the Hub cancelled.
 	Runner string    `json:"runner,omitempty"`
 	Run    store.Run `json:"run,omitzero"`
@@ -554,6 +583,8 @@ const (
 	tombstoned           = "tombstoned"
 	lostTarget           = "lost-target"
 	regainedTarget       = "regained-target"
+	refusedTarget        = "refused-target"
+	servedTarget         = "served-target"
 	runnerVersionChanged = "runner-version-changed"
 	codeMade             = "code-made"
 	codeRevoked          = "code-revoked"
@@ -610,6 +641,10 @@ func (e *encoder) hubHappening(what any) storedHubHappening {
 		return storedHubHappening{Kind: lostTarget, Target: h.Target}
 	case pool.RegainedTarget:
 		return storedHubHappening{Kind: regainedTarget, Target: h.Target}
+	case pool.RefusedTarget:
+		return storedHubHappening{Kind: refusedTarget, Target: h.Target, Reason: code(e, refusals, h.Reason)}
+	case pool.ServedTarget:
+		return storedHubHappening{Kind: servedTarget, Target: h.Target}
 	case pool.RunnerVersionChanged:
 		return storedHubHappening{Kind: runnerVersionChanged, Target: h.Target, From: h.From, To: h.To}
 	case pool.CodeMade:
@@ -711,6 +746,14 @@ func (s storedHubHappening) toHappening() (any, error) {
 		return pool.LostTarget{Target: s.Target}, nil
 	case regainedTarget:
 		return pool.RegainedTarget{Target: s.Target}, nil
+	case refusedTarget:
+		reason, err := refusals.Value(s.Reason)
+		if err == nil && reason == 0 {
+			err = errors.New("a stored refused target entry has no reason")
+		}
+		return pool.RefusedTarget{Target: s.Target, Reason: reason}, err
+	case servedTarget:
+		return pool.ServedTarget{Target: s.Target}, nil
 	case runnerVersionChanged:
 		return pool.RunnerVersionChanged{Target: s.Target, From: s.From, To: s.To}, nil
 	case codeMade:
@@ -870,7 +913,10 @@ func load(db *store.DB) (Hub, error) {
 				list = c.Authorized
 			}
 		}
-		h.Pool.Targets[r.Key] = pool.Target{Scope: target.Scope(), RunnerApp: v, Lost: d.time("targets", r.Key, s.Lost), Authorized: list}
+		h.Pool.Targets[r.Key] = pool.Target{
+			Scope: target.Scope(), RunnerApp: v, Lost: d.time("targets", r.Key, s.Lost), Authorized: list,
+			Refused: d.time("targets", r.Key, s.Refused), RefusedFor: value(d, "targets", r.Key, refusals, s.RefusedFor),
+		}
 	}
 	for _, r := range tables["nodes"] {
 		var s storedNode
@@ -921,7 +967,7 @@ func load(db *store.DB) (Hub, error) {
 		h.Records.Runners = append(h.Records.Runners, registration.Record{
 			Name: r.Key, Node: s.Node, Slot: s.Slot, Target: s.Target, Desktop: s.Desktop, ID: s.ID,
 			Phase: value(d, "runners", r.Key, recordPhases, s.Phase),
-			Lost:  s.Lost, Revive: value(d, "runners", r.Key, revivePhases, s.Revive), Retiring: s.Retiring, Deleting: s.Deleting, Relay: s.Relay,
+			Lost:  s.Lost, TargetRefused: s.TargetRefused, Revive: value(d, "runners", r.Key, revivePhases, s.Revive), Retiring: s.Retiring, Deleting: s.Deleting, Relay: s.Relay,
 			Attempts: s.Attempts, RetryAt: d.time("runners", r.Key, s.RetryAt),
 			Hosted: s.Hosted, GoneAt: d.time("runners", r.Key, s.GoneAt), Refused: s.Refused,
 			Stranding: value(d, "runners", r.Key, strandings, s.Stranding),

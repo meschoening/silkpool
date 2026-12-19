@@ -123,7 +123,7 @@ The node's page on the dashboard has the same controls, except the folder.
 
 ## Desktop jobs
 
-Opening an app's window needs a signed-in desktop session: XCUITest, an Electron or Tauri launch smoke, anything that screenshots its own UI. A slot's jobs run as `_silkpool`, which can't sign in, so they can't. **Desktop jobs** run in your own session instead, **as you**. They're off until you turn them on, at the Mac itself:
+Opening an app's window needs a signed-in desktop session: XCUITest, an Electron or Tauri launch smoke, anything that screenshots its own UI. A slot's jobs run as `_silkpool`, which can't sign in, so they can't. **Desktop jobs** run in your own session instead, **as you**. They're off until you set them up, at the Mac itself:
 
 ```sh
 silkpool desktop on                       # in your own session
@@ -132,11 +132,16 @@ silkpool desktop                          # whether they're on, and as whom
 silkpool desktop approve                  # let the waiting desktop job run
 silkpool desktop deny
 silkpool desktop auto on                  # run them without asking
-silkpool desktop off
+silkpool desktop off                      # off, keeping the desktop account
+silkpool desktop forget                   # off, and forget the desktop account
 ```
 
-The tray app has the same switches. The dashboard shows them, and can turn them off, but never on: a Hub that's been taken over can't make your Mac run jobs as you.
+The tray app has the same switches, and **Forget** for the desktop account.
 
+- **The desktop account:** turning desktop jobs on at the Mac names the account they run as, the Mac's **desktop account**. The Mac keeps it while desktop jobs are off, so they can be turned on again as that account from anywhere: the tray, `silkpool desktop on`, the node's page on the dashboard, or `sudo silkpool-hub node desktop on <name>` on the Hub. Turning them on from the dashboard or the Hub always runs them as the desktop account: neither can name another, and neither can turn on running them without asking. Only the Mac names, changes or forgets the desktop account.
+- **Turned on from the Hub:** the tray shows a notification saying desktop jobs were turned on from the Hub, and as which account. The tray runs only in an administrator's session, so a Mac where only a standard account is signed in shows none until an administrator signs in. It doesn't ask first. History shows who turned them on, and from where, as the Hub reported it.
+- **Off keeps it:** `silkpool desktop off`, the tray's switch and the dashboard's button all turn desktop jobs off and keep the desktop account, and whether they run without asking, so the Hub can turn them on again. **`silkpool desktop forget`**, or **Forget** in the tray, turns them off and forgets the account, and is the only way to stop the Hub turning them on again. Until you run `silkpool desktop on` at the Mac again, the dashboard and the Hub can't turn them on.
+- **What that trusts:** a Hub that's been taken over can never make a Mac with no desktop account run jobs as a person there. On a Mac that has one, it could turn desktop jobs on, and approve a job from the dashboard, as it could already approve one while they're on. Setting them up at the Mac is your consent to that; forget the desktop account when you no longer want it.
 - **Slot 1 becomes the desktop slot,** inside the slot limit: with a limit of 3, that's 2 ordinary slots and the desktop slot. Its runner carries the label `silkpool-desktop` *in place of* `silkpool`, so a job asks for it with `runs-on: [silkpool-desktop, macos, arm64]`. Ordinary jobs never land on it, and desktop jobs never land on an ordinary slot. It carries none of the node's custom labels, so `self-hosted` can't bring other jobs there.
 - **It runs only while that account is signed in at the console.** While it isn't, the desktop slot holds no runner, and desktop jobs wait on GitHub. A job's windows open on the screen, and some tests, such as XCUITest, fail while the screen is locked.
 - **Each desktop job waits for you,** before its first step. The tray shows a notification, and the notice "*job* waits for your approval" shows in the tray, on the node's page and in `silkpool status`, with **Approve** and **Deny**. A job nobody answers within an hour is denied, and GitHub marks it failed. With `silkpool desktop auto on`, they run without asking.
