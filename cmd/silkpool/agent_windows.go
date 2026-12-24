@@ -33,6 +33,7 @@ import (
 	"github.com/meschoening/silkpool/internal/winaccount"
 	"github.com/meschoening/silkpool/internal/winacl"
 	"github.com/meschoening/silkpool/internal/winexecpolicy"
+	"github.com/meschoening/silkpool/internal/winexposure"
 	"github.com/meschoening/silkpool/internal/winsac"
 	"github.com/meschoening/silkpool/internal/winslot"
 	"github.com/meschoening/silkpool/internal/winzone"
@@ -209,6 +210,7 @@ func serve(ctx context.Context, n names, ready func()) error {
 	l := slot.Layout{Account: n.account, Root: n.root, Logs: logDir, Service: n.slotService, NodeJob: n.nodeJob}
 	l.Program = hostCopy(l.Root, log)
 	slots := slot.Open(l)
+	slots.Log = log
 	if err := slots.PruneCopies(); err != nil {
 		log.Warn("couldn't delete the slot hosts' old copies of the agent's program", "err", err)
 	}
@@ -403,7 +405,11 @@ func run(ctx context.Context, n names, stateDir string, log *slog.Logger, file *
 		Slots: slots,
 		Installs: installs{dir: slots.Installs(), platform: platform(),
 			record: filepath.Join(stateDir, winaccount.RecordFile)},
-		Survey:          slots.Survey,
+		Survey:          slots.SurveyAndCheck,
+		Drives:          slots.Drives,
+		AllowDrives:     slots.AllowDrives,
+		CheckDrives:     slots.CheckDrives,
+		WatchDrives:     watchDrives(log),
 		SurveyEvery:     slot.SurveyEvery,
 		SmartAppControl: winsac.Read,
 		Log:             log,
@@ -666,4 +672,20 @@ func freeDisk(dir string) (uint64, error) {
 		return 0, err
 	}
 	return free, nil
+}
+
+// watchDrives watches the machine's volumes for the OS
+// (agentos.Config.WatchDrives), logging each volume whose format or new
+// letter it can't learn of: that volume's arrival and removal it still
+// learns of, and every slot's preparation looks at it anyway.
+func watchDrives(log *slog.Logger) func(changed func()) (func(), error) {
+	return func(changed func()) (func(), error) {
+		w, err := winexposure.WatchVolumes(changed, func(err error) {
+			log.Warn("a drive's format or new letter is learned of only at the next look", "err", err)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return w.Stop, nil
+	}
 }

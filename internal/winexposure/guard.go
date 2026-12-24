@@ -129,6 +129,68 @@ func withoutGuard(acl, sid []byte) ([]byte, bool, error) {
 	return out, true, nil
 }
 
+// withoutCopies returns acl without the copies of each guard's entry for
+// sid, and whether it had any: what a file or folder inside a guarded
+// folder has, as one made there since its guard was put does, which a
+// guard taken off its folder leaves (ADR 0027). A copy is marked inherited, or, as Windows
+// gives one to a folder made in a folder whose DACL isn't inherited
+// automatically, is a guard's very entry, unmarked (#512). Every other
+// entry it keeps as it was, a denial Silkpool didn't write among them:
+// one for another account, or for sid but of other rights, or with other
+// flags than a guard's own.
+//
+// An unmarked copy carries nothing that says Silkpool wrote it, so a
+// denial an operator wrote by hand, byte for byte the same, naming
+// Silkpool's own service account, on something the walk reaches below a
+// folder Silkpool guarded, would go too: what's in that folder, and
+// below it, what's in each folder that holds a copy (UnguardTree). The
+// operator decided on 2026-12-22 that such an entry counts as Silkpool's
+// and comes off when the drive is allowed (#512), rather than leave
+// folders made in a guarded folder shut to jobs; the operator guide
+// says so. A marker in the guard itself would be a design change of its
+// own.
+//
+// With inherited it takes only the copies marked inherited, and without,
+// only the unmarked ones, which an edit that keeps the DACL inherited
+// automatically can take off: on a folder, a folder's guard, whose
+// inheritance flags a folder's copy keeps, and on a file, a file's.
+func withoutCopies(acl, sid []byte, inherited, folder bool) ([]byte, bool, error) {
+	es, ok := aces(acl)
+	if !ok {
+		return nil, false, errBadACL
+	}
+	kept := slices.DeleteFunc(slices.Clone(es), func(e []byte) bool {
+		if inherited {
+			return inheritedGuard(e, sid, folder)
+		}
+		return slices.ContainsFunc(guards, func(g guard) bool { return (g.flags != 0) == folder && bytes.Equal(e, g.ace(sid)) })
+	})
+	if len(kept) == len(es) {
+		return acl, false, nil
+	}
+	out, _ := build(acl, kept) // smaller than acl, so it fits
+	return out, true, nil
+}
+
+// inheritedGuard reports whether the entry e is a copy of a guard's
+// entry for sid marked inherited: a denial for sid of what a guard
+// denies, with the flags a guard's inheritance gives it, which every
+// guard's are: a folder keeps the guard's object and container
+// inheritance, and a file keeps none. A denial inherited from any other
+// entry, such as one an operator made to be inherited by folders alone,
+// isn't one.
+func inheritedGuard(e, sid []byte, folder bool) bool {
+	flags := byte(inheritedACE)
+	if folder {
+		flags |= guardFlags
+	}
+	if len(e) < 8 || e[0] != aceDenied || e[1] != flags || !bytes.Equal(e[8:], sid) {
+		return false
+	}
+	mask := binary.LittleEndian.Uint32(e[4:])
+	return slices.ContainsFunc(guards, func(g guard) bool { return g.mask == mask })
+}
+
 // aces returns the entries acl's header counts, each as its bytes, and
 // false if they don't fit in the size it gives.
 func aces(acl []byte) ([][]byte, bool) {

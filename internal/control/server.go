@@ -38,7 +38,27 @@ type Agent interface {
 	SetHubURL(ctx context.Context, url string) error
 	// Diagnostics returns the diagnostics report.
 	Diagnostics(ctx context.Context) (diagnostics.Report, error)
+	// CheckDrives checks the machine's drives other than the system
+	// drive at once, so the node lists them as they are now (ADR 0027).
+	// An allow or a block checks them itself, before and after it. A
+	// GuardsLeft says the node lists them as they are now, but guards
+	// Silkpool put on an allowed drive didn't all come off.
+	CheckDrives(ctx context.Context) error
+	// BlockDrive is CheckDrives once the node took the block of the drive
+	// whose volume's ID is id, or "" if it has none. It alone turns a
+	// Mac's drive's ownership on, to block it (#520). A node.NotBlocked
+	// says the node lists the drives as they are now, but the drive
+	// couldn't be blocked.
+	BlockDrive(ctx context.Context, id string) error
 }
+
+// GuardsLeft is a check of the drives that found them as they are now,
+// which the node lists, but couldn't take all the guards Silkpool put
+// off a drive allowed for jobs, as Err says: the next check tries again.
+type GuardsLeft struct{ Err error }
+
+func (g GuardsLeft) Error() string { return g.Err.Error() }
+func (g GuardsLeft) Unwrap() error { return g.Err }
 
 // Enrollment is an administrator's enroll of the machine: the
 // enrollment code as they gave it, and the name to ask for.
@@ -287,7 +307,11 @@ func (s *Server) handle(ctx context.Context, m message, p peer) message {
 		if e := desktopFor(ev, p); e != nil {
 			return fail(e)
 		}
-		return replied(s.Agent.Command(ctx, node.Command{ID: m.ID, Origin: origin, Event: ev, Local: true}))
+		cmd := node.Command{ID: m.ID, Origin: origin, Event: ev, Local: true}
+		if driveCommand(ev) {
+			return replied(s.driveCommand(ctx, cmd))
+		}
+		return replied(s.Agent.Command(ctx, cmd))
 	case typeDismiss:
 		return s.dismiss(ctx, m, origin, replied)
 	case typeAnswer:
@@ -313,6 +337,13 @@ func (s *Server) handle(ctx context.Context, m message, p peer) message {
 			return fail(err)
 		}
 		return message{Type: typeDone}
+	case typeCheckDrives:
+		// Guards left on an allowed drive don't stop the list, which is
+		// of the drives as they are now; the next allow or block says so.
+		if err := s.Agent.CheckDrives(ctx); err != nil && !errors.As(err, new(GuardsLeft)) {
+			return fail(err)
+		}
+		return message{Type: typeDone}
 	case typeDiagnostics:
 		r, err := s.Agent.Diagnostics(ctx)
 		if err != nil {
@@ -321,6 +352,72 @@ func (s *Server) handle(ctx context.Context, m message, p peer) message {
 		return message{Type: typeDiagnostics, Report: &r}
 	}
 	return fail(&Error{Code: CodeBadRequest, Message: fmt.Sprintf("%q isn't a request the agent takes", m.Type)})
+}
+
+// driveCommand reports whether e allows a drive for jobs or blocks it.
+func driveCommand(e availability.Event) bool {
+	switch e.(type) {
+	case availability.AllowDrive, availability.BlockDrive:
+		return true
+	}
+	return false
+}
+
+// driveCommand applies cmd, which allows a drive for jobs or blocks it,
+// between two checks of the drives (ADR 0027). The node resolves the
+// drive cmd names among the drives as the first finds them now. If it
+// fails, an allow isn't sent, since the drive it names may be gone or
+// another; a block is, which can only keep jobs off a drive, and the
+// node resolves it among the drives the latest check found, and its
+// allows. It names a block's drive by its ID, so the second check blocks
+// the very drive the node took the block of. The second takes the guards
+// off a drive just allowed, or guards one just blocked, before the command
+// returns.
+func (s *Server) driveCommand(ctx context.Context, cmd node.Command) (node.Reply, error) {
+	if err := s.Agent.CheckDrives(ctx); err != nil && !errors.As(err, new(GuardsLeft)) {
+		if _, allow := cmd.Event.(availability.AllowDrive); allow {
+			return node.Reply{}, fmt.Errorf("the drives couldn't be checked, so nothing was allowed: %w", err)
+		}
+		s.log().Warn("couldn't check the drives before blocking one", "err", err)
+	}
+	check := s.Agent.CheckDrives
+	if b, ok := cmd.Event.(availability.BlockDrive); ok {
+		id, err := s.driveID(ctx, b.Drive)
+		if err != nil {
+			return node.Reply{}, err
+		}
+		if id != "" {
+			cmd.Event = availability.BlockDrive{Drive: availability.AllowedDrive{ID: id}}
+		}
+		check = func(ctx context.Context) error { return s.Agent.BlockDrive(ctx, id) }
+	}
+	r, err := s.Agent.Command(ctx, cmd)
+	if err != nil || r.Refused != nil {
+		return r, err
+	}
+	if err := check(ctx); errors.As(err, new(node.NotBlocked)) {
+		return r, err
+	} else if errors.As(err, new(GuardsLeft)) {
+		return r, fmt.Errorf("the node took the change, but %w", err)
+	} else if err != nil {
+		return r, fmt.Errorf("the node took the change, but Silkpool couldn't check the drives after it, and does at the next slot's preparation: %w", err)
+	}
+	return r, nil
+}
+
+// driveID is the volume ID of the drive named, as the node knows it now, or
+// "" for one it doesn't know, which it refuses, or that has none.
+func (s *Server) driveID(ctx context.Context, named availability.AllowedDrive) (string, error) {
+	st, err := s.Agent.Status(ctx)
+	if err != nil {
+		return "", err
+	}
+	n, err := st.Node.ToNode()
+	if err != nil {
+		return "", err
+	}
+	d, _ := n.FindDrive(named)
+	return d.ID, nil
 }
 
 // dismiss dismisses each notice the request names, as one command each

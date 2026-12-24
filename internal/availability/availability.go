@@ -12,6 +12,7 @@ package availability
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	// Windows has no IANA database of its own, and every program that
@@ -108,6 +109,9 @@ type Node struct {
 	// Desktop is the node's desktop jobs, as the operator set them: off
 	// on a new node (ADR 0022).
 	Desktop Desktop
+	// Drives are the drives the operator allowed for jobs, in the order
+	// they were allowed: none on a new node (ADR 0027).
+	Drives []AllowedDrive
 	// Revision rises by one with every change.
 	Revision int64
 	// ResumeAt is when a Paused intent ends, and zero for the other two.
@@ -295,6 +299,12 @@ func (n Node) apply(e Event, now time.Time) (Node, error) {
 			return n, err
 		}
 		n.Desktop = d
+	case AllowDrive, BlockDrive:
+		d, err := applyDrives(n.Drives, e)
+		if err != nil {
+			return n, err
+		}
+		n.Drives = d
 	}
 	return n, nil
 }
@@ -316,7 +326,7 @@ func (n Node) repause(now time.Time) Node {
 // same reports whether n and m differ in nothing but their revisions.
 func (n Node) same(m Node) bool {
 	a, b := n.AutoResume, m.AutoResume
-	return n.Intent == m.Intent && n.ResumeAt.Equal(m.ResumeAt) && n.SlotLimit == m.SlotLimit && n.Budget == m.Budget && n.Cache == m.Cache && n.Desktop == m.Desktop &&
+	return n.Intent == m.Intent && n.ResumeAt.Equal(m.ResumeAt) && n.SlotLimit == m.SlotLimit && n.Budget == m.Budget && n.Cache == m.Cache && n.Desktop == m.Desktop && slices.Equal(n.Drives, m.Drives) &&
 		a.On == b.On && a.Time == b.Time && a.Days == b.Days && a.Zone.String() == b.Zone.String()
 }
 

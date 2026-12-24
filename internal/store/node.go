@@ -13,32 +13,108 @@ import (
 // Node is a node.Node's stored form, which the agent keeps as its node
 // and the Hub as each node's mirror.
 type Node struct {
-	Enrolled      bool         `json:"enrolled,omitempty"`
-	Availability  Availability `json:"availability"`
-	Machine       Machine      `json:"machine,omitzero"`
-	InForce       Budget       `json:"in_force,omitzero"`
-	Cache         Cache        `json:"cache,omitzero"`
-	Console       string       `json:"console,omitempty"`
-	Slots         []Slot       `json:"slots,omitempty"`
-	Target        string       `json:"target,omitempty"`
-	Scope         Scope        `json:"scope,omitzero"`
-	SlotTargets   []SlotTarget `json:"slot_targets,omitempty"`
-	RunnerApp     RunnerApp    `json:"runner_app,omitzero"`
-	Authorized    []string     `json:"authorized,omitempty"`
-	Unlisted      bool         `json:"unlisted,omitempty"`
-	Installed     string       `json:"installed,omitempty"`
-	Discarded     bool         `json:"discarded,omitempty"`
-	Update        Update       `json:"update,omitzero"`
-	DegradedSince string       `json:"degraded_since,omitempty"`
-	Connected     bool         `json:"connected,omitempty"`
-	Removal       Removal      `json:"removal,omitzero"`
-	Notices       []Notice     `json:"notices,omitempty"`
-	Replies       []Reply      `json:"replies,omitempty"`
-	Outbox        []Entry      `json:"outbox,omitempty"`
-	Seq           int64        `json:"seq,omitempty"`
-	IntentSet     *Entry       `json:"intent_set,omitempty"`
+	Enrolled     bool         `json:"enrolled,omitempty"`
+	Availability Availability `json:"availability"`
+	Machine      Machine      `json:"machine,omitzero"`
+	InForce      Budget       `json:"in_force,omitzero"`
+	Cache        Cache        `json:"cache,omitzero"`
+	Console      string       `json:"console,omitempty"`
+	Slots        []Slot       `json:"slots,omitempty"`
+	// Targets, Excluded and Lists are the targets the node serves, those it
+	// excludes, and their accounts' lists of authorized users, and OlderHub
+	// whether its Hub is from before them (ADR 0028). An older version had
+	// target, scope, slot_targets, authorized and unlisted in their place,
+	// which ShareTargets turns into them.
+	Targets       []Target  `json:"targets,omitempty"`
+	Excluded      []string  `json:"excluded,omitempty"`
+	Lists         []List    `json:"lists,omitempty"`
+	OlderHub      bool      `json:"older_hub,omitempty"`
+	RunnerApp     RunnerApp `json:"runner_app,omitzero"`
+	Installed     string    `json:"installed,omitempty"`
+	Discarded     bool      `json:"discarded,omitempty"`
+	Update        Update    `json:"update,omitzero"`
+	DegradedSince string    `json:"degraded_since,omitempty"`
+	Connected     bool      `json:"connected,omitempty"`
+	Removal       Removal   `json:"removal,omitzero"`
+	Notices       []Notice  `json:"notices,omitempty"`
+	Replies       []Reply   `json:"replies,omitempty"`
+	Outbox        []Entry   `json:"outbox,omitempty"`
+	Seq           int64     `json:"seq,omitempty"`
+	IntentSet     *Entry    `json:"intent_set,omitempty"`
 	// RemoteDesktopOn is node.Node's, while it's set (ADR 0026).
 	RemoteDesktopOn *Entry `json:"remote_desktop_on,omitempty"`
+	// Drives is node.Node's: what the latest exposure check found on the
+	// drives other than the system drive (ADR 0027).
+	Drives Drives `json:"drives,omitzero"`
+}
+
+// Drives is a node.Drives's stored form.
+type Drives struct {
+	Open     []string `json:"open,omitempty"`
+	Readable string   `json:"readable,omitempty"`
+	// System and Volumes are the drives the latest check listed (#512).
+	System  string   `json:"system,omitempty"`
+	Volumes []Volume `json:"volumes,omitempty"`
+}
+
+// Volume is a node.Volume's stored form.
+type Volume struct {
+	ID            string `json:"id"`
+	Name          string `json:"name,omitempty"`
+	Label         string `json:"label,omitempty"`
+	FileSystem    string `json:"file_system,omitempty"`
+	Open          string `json:"open,omitempty"`
+	NoPermissions bool   `json:"no_permissions,omitempty"`
+	ReadOnly      bool   `json:"read_only,omitempty"`
+	// IgnoresOwnership, AccountOwns and OwnershipOn are a Mac's (#520).
+	IgnoresOwnership bool `json:"ignores_ownership,omitempty"`
+	AccountOwns      bool `json:"account_owns,omitempty"`
+	OwnershipOn      bool `json:"ownership_on,omitempty"`
+	GuardFailed      bool `json:"guard_failed,omitempty"`
+}
+
+// AllowedDrive is an availability.AllowedDrive's stored form (ADR 0027).
+type AllowedDrive struct {
+	ID         string `json:"id"`
+	Name       string `json:"name,omitempty"`
+	Label      string `json:"label,omitempty"`
+	FileSystem string `json:"file_system,omitempty"`
+}
+
+// fromDrives returns d's stored form.
+func fromDrives(d node.Drives) Drives {
+	s := Drives{Open: d.Open, Readable: d.Readable, System: d.System}
+	for _, v := range d.Volumes {
+		s.Volumes = append(s.Volumes, Volume(v))
+	}
+	return s
+}
+
+// toDrives returns the node.Drives s stores.
+func (s Drives) toDrives() node.Drives {
+	d := node.Drives{Open: s.Open, Readable: s.Readable, System: s.System}
+	for _, v := range s.Volumes {
+		d.Volumes = append(d.Volumes, node.Volume(v))
+	}
+	return d
+}
+
+// fromAllowed returns the stored form of the allowed drives ds.
+func fromAllowed(ds []availability.AllowedDrive) []AllowedDrive {
+	var s []AllowedDrive
+	for _, d := range ds {
+		s = append(s, AllowedDrive(d))
+	}
+	return s
+}
+
+// toAllowed returns the allowed drives ss store.
+func toAllowed(ss []AllowedDrive) []availability.AllowedDrive {
+	var ds []availability.AllowedDrive
+	for _, d := range ss {
+		ds = append(ds, availability.AllowedDrive(d))
+	}
+	return ds
 }
 
 // Availability is an availability.Node's stored form. Its zone is an
@@ -50,8 +126,10 @@ type Availability struct {
 	Budget     Budget     `json:"budget,omitzero"`
 	Cache      CacheSet   `json:"cache,omitzero"`
 	Desktop    Desktop    `json:"desktop,omitzero"`
-	Revision   int64      `json:"revision"`
-	ResumeAt   string     `json:"resume_at,omitempty"`
+	// Drives are the drives allowed for jobs (ADR 0027).
+	Drives   []AllowedDrive `json:"drives,omitempty"`
+	Revision int64          `json:"revision"`
+	ResumeAt string         `json:"resume_at,omitempty"`
 }
 
 // Budget is an availability.Budget's stored form: memory in bytes, and
@@ -119,10 +197,12 @@ type Slot struct {
 	Phase           string  `json:"phase"`
 	Runner          Runner  `json:"runner,omitzero"`
 	Failure         Failure `json:"failure,omitzero"`
+	Recheck         Recheck `json:"recheck,omitzero"`
 	RunnerlessSince string  `json:"runnerless_since,omitempty"`
 	Degraded        bool    `json:"degraded,omitempty"`
 	Desktop         string  `json:"desktop,omitempty"`
 	Ended           Job     `json:"ended,omitzero"`
+	EndedScope      Scope   `json:"ended_scope,omitzero"`
 	Wait            Wait    `json:"wait,omitzero"`
 }
 
@@ -137,6 +217,8 @@ type Wait struct {
 // Runner is a node.Runner's stored form.
 type Runner struct {
 	Name           string `json:"name"`
+	Target         string `json:"target,omitempty"`
+	Scope          Scope  `json:"scope,omitzero"`
 	Started        string `json:"started,omitempty"`
 	Listening      bool   `json:"listening,omitempty"`
 	Late           bool   `json:"late,omitempty"`
@@ -166,6 +248,13 @@ type Failure struct {
 	Attempts int    `json:"attempts,omitempty"`
 	Since    string `json:"since,omitempty"`
 	RetryAt  string `json:"retry_at,omitempty"`
+}
+
+// Recheck is a node.Recheck's stored form.
+type Recheck struct {
+	Checks int    `json:"checks,omitempty"`
+	At     string `json:"at,omitempty"`
+	Asked  string `json:"asked,omitempty"`
 }
 
 // RunnerApp is a node.RunnerApp's stored form.
@@ -211,28 +300,50 @@ type Scope struct {
 	Repo  string `json:"repo,omitempty"`
 }
 
-// SlotTarget is a node.SlotTarget's stored form, its slots by number.
-type SlotTarget struct {
-	Slots  []int  `json:"slots"`
-	Target string `json:"target"`
-	Scope  Scope  `json:"scope,omitzero"`
+// Target is a node.Target's stored form.
+type Target struct {
+	Key   string `json:"key"`
+	Scope Scope  `json:"scope,omitzero"`
 }
 
-// FromSlotTargets returns ts' stored form, or nil for none.
-func FromSlotTargets(ts []node.SlotTarget) []SlotTarget {
-	var out []SlotTarget
+// List is a node.AuthorizedList's stored form.
+type List struct {
+	Owner  string   `json:"owner"`
+	Logins []string `json:"logins"`
+}
+
+// FromTargets returns ts' stored form, or nil for none.
+func FromTargets(ts []node.Target) []Target {
+	var out []Target
 	for _, t := range ts {
-		out = append(out, SlotTarget{Slots: t.Slots.Numbers(), Target: t.Target, Scope: Scope(t.Scope)})
+		out = append(out, Target{Key: t.Key, Scope: Scope(t.Scope)})
 	}
 	return out
 }
 
-// ToSlotTargets returns the node.SlotTargets ts store, or nil for none.
-// A slot number outside the slot limit's range is left out.
-func ToSlotTargets(ts []SlotTarget) []node.SlotTarget {
-	var out []node.SlotTarget
+// ToTargets returns the node.Targets ts store, or nil for none.
+func ToTargets(ts []Target) []node.Target {
+	var out []node.Target
 	for _, t := range ts {
-		out = append(out, node.SlotTarget{Slots: node.SlotsOf(t.Slots...), Target: t.Target, Scope: node.Scope(t.Scope)})
+		out = append(out, node.Target{Key: t.Key, Scope: node.Scope(t.Scope)})
+	}
+	return out
+}
+
+// FromLists returns ls' stored form, or nil for none.
+func FromLists(ls []node.AuthorizedList) []List {
+	var out []List
+	for _, l := range ls {
+		out = append(out, List(l))
+	}
+	return out
+}
+
+// ToLists returns the node.AuthorizedLists ls store, or nil for none.
+func ToLists(ls []List) []node.AuthorizedList {
+	var out []node.AuthorizedList
+	for _, l := range ls {
+		out = append(out, node.AuthorizedList(l))
 	}
 	return out
 }
@@ -352,6 +463,8 @@ type Event struct {
 	On bool `json:"on,omitempty"`
 	// The account desktop jobs run as (ADR 0022).
 	Account string `json:"account,omitempty"`
+	// The drive allowed or blocked (ADR 0027).
+	Drive *AllowedDrive `json:"drive,omitempty"`
 }
 
 // The kinds of happening and of availability event.
@@ -379,6 +492,8 @@ const (
 	setDesktop        = "set-desktop"
 	setDesktopAuto    = "set-desktop-auto"
 	forgetDesktop     = "forget-desktop"
+	allowDrive        = "allow-drive"
+	blockDrive        = "block-drive"
 )
 
 // FromNode returns n's stored form.
@@ -391,12 +506,11 @@ func FromNode(n node.Node) (Node, error) {
 		InForce:      Budget(n.InForce),
 		Cache:        Cache{Empties: n.Cache.Empties, Emptied: n.Cache.Emptied, Size: n.Cache.Size, Measured: Stamp(n.Cache.Measured), Error: n.Cache.Error},
 		Console:      n.Console,
-		Target:       n.Target,
-		Scope:        Scope(n.Scope),
-		SlotTargets:  FromSlotTargets(n.SlotTargets),
+		Targets:      FromTargets(n.Targets),
+		Excluded:     n.Excluded,
+		Lists:        FromLists(n.Authorized),
+		OlderHub:     n.OlderHub,
 		RunnerApp:    RunnerApp(n.RunnerApp),
-		Authorized:   n.Authorized,
-		Unlisted:     n.Unlisted,
 		Installed:    n.Installed,
 		Discarded:    n.Discarded,
 		Update: Update{
@@ -410,6 +524,7 @@ func FromNode(n node.Node) (Node, error) {
 		Connected:     n.Connected,
 		Removal:       Removal(n.Removal),
 		Seq:           n.Seq,
+		Drives:        fromDrives(n.Drives),
 	}
 	for _, slot := range n.Slots {
 		s.Slots = append(s.Slots, e.slot(slot))
@@ -444,12 +559,11 @@ func (s Node) ToNode() (node.Node, error) {
 		InForce:      availability.Budget(s.InForce),
 		Cache:        node.Cache{Empties: s.Cache.Empties, Emptied: s.Cache.Emptied, Size: s.Cache.Size, Measured: d.time(s.Cache.Measured), Error: s.Cache.Error},
 		Console:      s.Console,
-		Target:       s.Target,
-		Scope:        node.Scope(s.Scope),
-		SlotTargets:  ToSlotTargets(s.SlotTargets),
+		Targets:      ToTargets(s.Targets),
+		Excluded:     s.Excluded,
+		Authorized:   ToLists(s.Lists),
+		OlderHub:     s.OlderHub,
 		RunnerApp:    node.RunnerApp(s.RunnerApp),
-		Authorized:   s.Authorized,
-		Unlisted:     s.Unlisted,
 		Installed:    s.Installed,
 		Discarded:    s.Discarded,
 		Update: node.Update{
@@ -463,6 +577,7 @@ func (s Node) ToNode() (node.Node, error) {
 		Connected:     s.Connected,
 		Removal:       node.Removal(s.Removal),
 		Seq:           s.Seq,
+		Drives:        s.Drives.toDrives(),
 	}
 	for _, slot := range s.Slots {
 		n.Slots = append(n.Slots, d.slot(slot))
@@ -582,6 +697,7 @@ func (e *encoder) availability(a availability.Node) Availability {
 		Budget:     Budget(a.Budget),
 		Cache:      CacheSet(a.Cache),
 		Desktop:    Desktop(a.Desktop),
+		Drives:     fromAllowed(a.Drives),
 		Revision:   a.Revision,
 		ResumeAt:   Stamp(a.ResumeAt),
 	}
@@ -613,6 +729,8 @@ func (e *encoder) slot(s node.Slot) Slot {
 		Phase:  code(e, phases, s.Phase),
 		Runner: Runner{
 			Name:           r.Name,
+			Target:         r.Target,
+			Scope:          Scope(r.Scope),
 			Started:        Stamp(r.Started),
 			Listening:      r.Listening,
 			Late:           r.Late,
@@ -641,10 +759,12 @@ func (e *encoder) slot(s node.Slot) Slot {
 			Since:    Stamp(s.Failure.Since),
 			RetryAt:  Stamp(s.Failure.RetryAt),
 		},
+		Recheck:         Recheck{Checks: s.Recheck.Checks, At: Stamp(s.Recheck.At), Asked: Stamp(s.Recheck.Asked)},
 		RunnerlessSince: Stamp(s.RunnerlessSince),
 		Degraded:        s.Degraded,
 		Desktop:         s.Desktop,
 		Ended:           e.job(s.Ended),
+		EndedScope:      Scope(s.EndedScope),
 		Wait:            Wait{For: code(e, waitReasons, s.Wait.For), On: s.Wait.On.Numbers(), Since: Stamp(s.Wait.Since)},
 	}
 }
@@ -738,6 +858,12 @@ func (e *encoder) event(ev availability.Event) *Event {
 		return &Event{Kind: setDesktopAuto, Base: ev.Base, On: ev.On}
 	case availability.ForgetDesktop:
 		return &Event{Kind: forgetDesktop, Account: ev.Account}
+	case availability.AllowDrive:
+		d := AllowedDrive(ev.Drive)
+		return &Event{Kind: allowDrive, Drive: &d}
+	case availability.BlockDrive:
+		d := AllowedDrive(ev.Drive)
+		return &Event{Kind: blockDrive, Drive: &d}
 	case availability.SetBudget:
 		s := &Event{Kind: setBudget, Base: ev.Base}
 		if ev.SetMemory {
@@ -781,6 +907,7 @@ func (d *decoder) availability(s Availability) availability.Node {
 		Budget:     availability.Budget(s.Budget),
 		Cache:      availability.Cache(s.Cache),
 		Desktop:    availability.Desktop(s.Desktop),
+		Drives:     toAllowed(s.Drives),
 		Revision:   s.Revision,
 		ResumeAt:   d.time(s.ResumeAt),
 	}
@@ -824,6 +951,8 @@ func (d *decoder) slot(s Slot) node.Slot {
 		Phase:  value(d, phases, s.Phase),
 		Runner: node.Runner{
 			Name:           r.Name,
+			Target:         r.Target,
+			Scope:          node.Scope(r.Scope),
 			Started:        d.time(r.Started),
 			Listening:      r.Listening,
 			Late:           r.Late,
@@ -852,10 +981,12 @@ func (d *decoder) slot(s Slot) node.Slot {
 			Since:    d.time(s.Failure.Since),
 			RetryAt:  d.time(s.Failure.RetryAt),
 		},
+		Recheck:         node.Recheck{Checks: s.Recheck.Checks, At: d.time(s.Recheck.At), Asked: d.time(s.Recheck.Asked)},
 		RunnerlessSince: d.time(s.RunnerlessSince),
 		Degraded:        s.Degraded,
 		Desktop:         s.Desktop,
 		Ended:           d.job(s.Ended),
+		EndedScope:      node.Scope(s.EndedScope),
 		Wait:            node.Wait{For: value(d, waitReasons, s.Wait.For), On: node.SlotsOf(s.Wait.On...), Since: d.time(s.Wait.Since)},
 	}
 }
@@ -962,6 +1093,15 @@ func (d *decoder) event(s *Event) availability.Event {
 		return availability.SetDesktopAuto{Base: s.Base, On: s.On}
 	case forgetDesktop:
 		return availability.ForgetDesktop{Account: s.Account}
+	case allowDrive, blockDrive:
+		var drive availability.AllowedDrive
+		if s.Drive != nil {
+			drive = availability.AllowedDrive(*s.Drive)
+		}
+		if s.Kind == allowDrive {
+			return availability.AllowDrive{Drive: drive}
+		}
+		return availability.BlockDrive{Drive: drive}
 	case setBudget:
 		e := availability.SetBudget{Base: s.Base}
 		if s.Memory != nil {

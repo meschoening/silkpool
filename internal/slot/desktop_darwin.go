@@ -205,12 +205,12 @@ func (s *Slots) notDesktop(n int) error {
 // startDesktop is Start for the desktop slot n, prepared for its account
 // (preparedAs): with the account signed in at the console still, it
 // makes the slot's runner root and temporary folder the account's, and
-// its target's desktop folder of the cache, if the node wants one, writes
+// target's desktop folder of the cache, if the node wants one, writes
 // the slot's Seatbelt profile, records what the account has in the places
 // the reset looks for leftovers in, and loads the runner's job in the
 // account's GUI domain. A desktop slot's runner gets no container engine,
 // which runs on Linux alone.
-func (s *Slots) startDesktop(ctx context.Context, n int, runner string, config secret.Value, containers bool) error {
+func (s *Slots) startDesktop(ctx context.Context, n int, runner, target string, config secret.Value, containers bool) error {
 	if containers {
 		return fmt.Errorf("slot %d is the desktop slot, whose runners get no container engine", n)
 	}
@@ -228,7 +228,7 @@ func (s *Slots) startDesktop(ctx context.Context, n int, runner string, config s
 	if err := ownDir(s.TempDir(n), a.UID, 0o700); err != nil {
 		return fmt.Errorf("slot %d's temporary folder isn't ready: %w", n, err)
 	}
-	cache, err := s.desktopCache(n, a)
+	cache, err := s.desktopCache(n, target, a)
 	if err != nil {
 		return err
 	}
@@ -300,18 +300,19 @@ func seatbelt(home string) string {
 	return b.String()
 }
 
-// desktopCache returns the desktop slot n's folder of the cache, made
-// the account a's, mode 0700, in its target's folder beside the service
+// desktopCache returns the folder of the cache of the desktop slot n's
+// runner, registered in target, made the account a's, mode 0700, in
+// target's folder beside the service
 // account's own, while the node wants a cache and the target's folder is
 // there; or "" for none. It's never the service account's folder, so an
 // ordinary job can't leave something there a desktop job then runs as
 // the account (ADR 0022).
-func (s *Slots) desktopCache(n int, a desktopAccount) (string, error) {
-	c := s.servedFor(s.wantedCache(), n)
-	if c.folder == "" {
-		return "", nil
+func (s *Slots) desktopCache(n int, target string, a desktopAccount) (string, error) {
+	c, err := s.servedTo(s.wantedCache(), n, target)
+	if err != nil || c.folder == "" {
+		return "", err
 	}
-	folder := desktopIn(c.root, s.wantedCache().TargetOf(n))
+	folder := desktopIn(c.root, target)
 	if err := ownedDir(folder, a.UID, a.GID, 0o700); err != nil {
 		return "", fmt.Errorf("can't make slot %d's desktop folder of the cache: %w", n, err)
 	}

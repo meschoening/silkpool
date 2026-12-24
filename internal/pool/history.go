@@ -98,7 +98,7 @@ func (e Entry) Filter() Filter {
 	case ConnectionGap, HubStarted, SignedIn, SignInRefused:
 		return FilterConnections
 	case Enrollment, Tombstoned, LostTarget, RegainedTarget, RefusedTarget, ServedTarget, RunnerVersionChanged,
-		CodeMade, CodeRevoked, AddedTarget, RemovedTarget, Renamed, Retargeted,
+		CodeMade, CodeRevoked, AddedTarget, RemovedTarget, Renamed, ExcludedTarget, IncludedTarget, Retargeted,
 		LabelsChanged, PoolLabelChanged, GitHubConnectionAdded, AuthorizedUsersSet, KeepHistoryChanged:
 		return FilterSettings
 	}
@@ -219,8 +219,9 @@ type HubStarted struct{ Alive time.Time }
 type ConnectionRefused struct{ Reason error }
 
 // Enrollment records that a machine enrolled as the entry's node, named
-// Name, with Target as its target. Its origin is the machine's enroll.
-// A retry answered again writes none.
+// Name. Target is the target it started with, in an entry from before
+// nodes shared the Hub's targets (ADR 0028), or empty. Its origin is the
+// machine's enroll. A retry answered again writes none.
 type Enrollment struct{ Name, Target string }
 
 // RemovalStarted records that a node's removal started, from the entry's

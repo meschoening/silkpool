@@ -1,10 +1,12 @@
 // Package authorized is the check that a node's runners run only
 // authorized GitHub users' jobs (ADR 0021). The Hub keeps a list of
 // GitHub logins for each GitHub connection and sends it to the nodes
-// serving that connection's targets. A node enforces it with the runner
+// serving that connection's targets. A node keeps one for each account
+// whose targets it serves (ADR 0028), and enforces it with the runner
 // application's job-started hook, which the runner runs before any step
 // of a job: a job runs only if its actor, its triggering actor and, for a
-// pull_request* event, its pull request's author are all on the list.
+// pull_request* event, its pull request's author are all on the list of
+// the account that owns its repository.
 //
 // The hook is a script the agent writes in each slot's folder (Script),
 // which the runner runs with its own Node.js. It runs silkpool in its
@@ -34,7 +36,8 @@ const Mode = "job-started"
 // service account can read but not change, and the record the hook
 // writes in a runner's `_diag` folder when it refuses a job.
 const (
-	// ListFile holds the node's list, one login a line.
+	// ListFile holds the node's lists, each an account's: a line naming
+	// it, then one login a line.
 	ListFile = "authorized-users"
 	// HookFile is the hook script, which ACTIONS_RUNNER_HOOK_JOB_STARTED
 	// names.
@@ -172,76 +175,111 @@ func Check(list []string, j Job) *Refusal {
 	return &Refusal{Job: j, Unlisted: unlisted}
 }
 
-// A List is a node's list of authorized users, as the hook reads it:
-// the GitHub account it's for, whose repositories' jobs it decides, the
-// owner of the node's targets and so of their connection, and its
-// logins.
+// A List is the list of authorized users of one GitHub account, whose
+// repositories' jobs it decides: the owner of some of the node's targets,
+// and so of their connection, and its logins.
 type List struct {
 	Owner  string
 	Logins []string
 }
 
-// ownerLine starts the line of a list file that names its owner.
+// Lists are a node's lists, as the hook reads them: one for each account
+// whose targets the node serves.
+type Lists []List
+
+// ownerLine starts the line of a list file that names a list's owner.
 const ownerLine = "owner "
 
-// ParseList reads a list file: a line naming its owner, then one login a
-// line, blank lines ignored. A line that isn't a login is refused, so a
+// ParseLists reads a list file: for each list, a line naming its owner,
+// then one login a line, blank lines ignored. A line that isn't a login,
+// a login under no owner, or an owner named twice, is refused, so a
 // damaged file refuses every job rather than letting one through.
-func ParseList(b []byte) (List, error) {
-	var l List
+func ParseLists(b []byte) (Lists, error) {
+	var ls Lists
 	for line := range strings.SplitSeq(string(b), "\n") {
 		line = strings.TrimSpace(line)
 		switch {
 		case line == "":
 		case strings.HasPrefix(line, ownerLine):
-			l.Owner = strings.TrimSpace(strings.TrimPrefix(line, ownerLine))
+			owner := strings.TrimSpace(strings.TrimPrefix(line, ownerLine))
+			if _, ok := ls.Of(owner); ok {
+				return nil, fmt.Errorf("the lists name %s twice", owner)
+			}
+			ls = append(ls, List{Owner: owner})
 		case CheckLogin(line) != nil:
-			return List{}, CheckLogin(line)
+			return nil, CheckLogin(line)
+		case len(ls) == 0:
+			return nil, fmt.Errorf("the lists hold %s under no GitHub account", line)
 		default:
-			l.Logins = append(l.Logins, line)
+			last := &ls[len(ls)-1]
+			last.Logins = append(last.Logins, line)
 		}
 	}
-	return l, nil
+	return ls, nil
 }
 
-// Format is l as ParseList reads it.
-func (l List) Format() []byte {
+// Format is ls as ParseLists reads it.
+func (ls Lists) Format() []byte {
 	var b strings.Builder
-	b.WriteString(ownerLine + l.Owner + "\n")
-	for _, login := range l.Logins {
-		b.WriteString(login + "\n")
+	for _, l := range ls {
+		b.WriteString(ownerLine + l.Owner + "\n")
+		for _, login := range l.Logins {
+			b.WriteString(login + "\n")
+		}
 	}
 	return []byte(b.String())
+}
+
+// Of returns the list of the account owner, ignoring case as GitHub does,
+// and whether there's one.
+func (ls Lists) Of(owner string) (List, bool) {
+	i := slices.IndexFunc(ls, func(l List) bool { return strings.EqualFold(l.Owner, owner) })
+	if i < 0 {
+		return List{}, false
+	}
+	return ls[i], true
+}
+
+// owners names the accounts whose lists hold a login, as "ana", or "ana
+// and acme".
+func (ls Lists) owners() string {
+	var names []string
+	for _, l := range ls {
+		if l.Owner != "" && len(l.Logins) > 0 {
+			names = append(names, l.Owner)
+		}
+	}
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 // Hook is the hook's decision, as silkpool runs it in Mode with args,
 // the list file and the runner root, writing to out, which the runner
 // puts in the job's log. It returns 0 for a job whose people are all
-// listed, and otherwise writes why, records the refusal in the runner
-// root's `_diag` folder for the slot's reset to read, and returns
-// Refused, or 2 for arguments it doesn't take.
+// on the list of the account that owns its repository, and otherwise
+// writes why, records the refusal in the runner root's `_diag` folder for
+// the slot's reset to read, and returns Refused, or 2 for arguments it
+// doesn't take.
 //
-// A list file that's missing, damaged, empty or for no owner refuses
-// every job: the node has no list. A job of a repository another account
-// owns than the list's is refused too: its runner was registered in a
-// target the node no longer serves, and its people aren't checked
-// against that target's list.
+// A list file that's missing, damaged or holds no list refuses every job:
+// the node has none. A job of a repository whose owner it holds no list
+// for is refused too: its runner was registered in a target the node no
+// longer serves, or the Hub has no list for its account, and being on
+// another account's list counts for nothing.
 func Hook(args []string, getenv func(string) string, out io.Writer) int {
 	if len(args) != 2 {
 		fmt.Fprintln(out, "Silkpool: "+Mode+" takes the list file and the runner root")
 		return 2
 	}
 	b, err := readList(args[0])
-	var list List
+	var lists Lists
 	if err == nil {
-		list, err = ParseList(b)
+		lists, err = ParseLists(b)
 	}
-	switch {
-	case err != nil:
-	case len(list.Logins) == 0:
+	if err == nil && lists.owners() == "" {
 		err = ErrEmpty
-	case list.Owner == "":
-		err = errors.New("the list names no GitHub account")
 	}
 	if err != nil {
 		fmt.Fprintf(out, "Silkpool refused this job: this node has no list of authorized GitHub users (%v). The operator sets it in the Hub.\n", err)
@@ -256,8 +294,10 @@ func Hook(args []string, getenv func(string) string, out io.Writer) int {
 		record(args[1], Refusal{Job: j, Unlisted: []string{""}})
 		return Refused
 	}
-	if owner := getenv("GITHUB_REPOSITORY_OWNER"); !strings.EqualFold(owner, list.Owner) {
-		fmt.Fprintf(out, "Silkpool refused this job: it's for a repository of %s, and this node now runs only %s's jobs.\n", owner, list.Owner)
+	owner := getenv("GITHUB_REPOSITORY_OWNER")
+	list, ok := lists.Of(owner)
+	if !ok || owner == "" || len(list.Logins) == 0 {
+		fmt.Fprintf(out, "Silkpool refused this job: it's for a repository of %s, and this node now runs only %s's jobs.\n", owner, lists.owners())
 		record(args[1], *Check(nil, j))
 		return Refused
 	}
@@ -266,7 +306,7 @@ func Hook(args []string, getenv func(string) string, out io.Writer) int {
 		fmt.Fprintf(out, "Silkpool: this job is for %s, all authorized users of this node.\n", People(j))
 		return 0
 	}
-	fmt.Fprintf(out, "Silkpool refused this job: %s. Only the GitHub users the operator lists in the Hub may run jobs on this node.\n", Unlisted(r.Unlisted))
+	fmt.Fprintf(out, "Silkpool refused this job: %s. Only the GitHub users the operator lists for %s in the Hub may run its jobs on this node.\n", Unlisted(r.Unlisted), list.Owner)
 	record(args[1], *r)
 	return Refused
 }

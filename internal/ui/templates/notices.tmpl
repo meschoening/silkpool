@@ -1,4 +1,4 @@
-{{/* The notices, from a Node: grey, never states, and amber only for a slot's exposure. One about something that happened shows Dismiss; one about a condition says when it clears instead, and one that asks, a desktop job's approval, shows Approve and Deny under that. */}}
+{{/* The notices, from a Node: grey, never states, and amber only for a slot's exposure. One about something that happened shows Dismiss; one about a condition says when it clears instead, and one that asks, a desktop job's approval, shows Approve and Deny under that. At the node, an open drive's shows Allow for jobs, which the dashboard never does. */}}
 {{define "notices"}}{{with .Notices}}<div class="notes" data-key="notices">
 {{- range .}}
 <div class="note{{if .Amber}} is-amber{{end}}" data-key="n{{.ID}}">
@@ -8,6 +8,8 @@
 {{- end}}
 {{- if .Ask}}
 <form class="btns" method="post" action="{{$.Post}}/answer"><input type="hidden" name="notice" value="{{.ID}}"><button class="btn is-sm is-primary" name="approve" value="1"{{if $.Locked}} disabled{{end}}>Approve</button><button class="btn is-sm" name="approve" value="0"{{if $.Locked}} disabled{{end}}>Deny</button></form>
+{{- else if and .Drive $.AtNode}}
+<form class="btns" method="post" action="{{$.Post}}/allow-drive"><input type="hidden" name="id" value="{{.Drive}}"><input type="hidden" name="name" value="{{.DriveName}}"><input type="hidden" name="label" value="{{.DriveLabel}}"><button class="btn is-sm is-primary"{{if $.Locked}} disabled{{end}}>Allow for jobs</button></form>
 {{- else if not .Clears}}
 <form class="btns" method="post" action="{{$.Post}}/dismiss">{{with .Link}}<a class="lnk is-ink" href="{{.}}" target="_blank" rel="noreferrer">View run ↗</a>{{end}}<input type="hidden" name="notice" value="{{.ID}}"><button class="lnk is-ink"{{if $.Locked}} disabled{{end}}>Dismiss</button></form>
 {{- end}}

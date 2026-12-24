@@ -14,7 +14,6 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/registry"
 
 	"github.com/meschoening/silkpool/internal/winaccount"
 )
@@ -227,15 +226,7 @@ func (local) Terminate(pid uint32) error {
 // ProfileLoaded reports whether sid's profile's hive is loaded, under
 // HKEY_USERS\<sid>.
 func (local) ProfileLoaded(sid string) (bool, error) {
-	k, err := registry.OpenKey(registry.USERS, sid, registry.QUERY_VALUE)
-	if errors.Is(err, registry.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	k.Close()
-	return true, nil
+	return hiveLoaded(sid)
 }
 
 // RecycleBins returns sid's folders, $Recycle.Bin\<sid>, on the

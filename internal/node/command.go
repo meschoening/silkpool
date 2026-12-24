@@ -72,7 +72,10 @@ func (s Surface) String() string {
 var (
 	// ErrNoID refuses a command without a command ID.
 	ErrNoID = errors.New("the command has no ID")
-	// ErrNoTarget refuses Resume for a node with no target.
+	// ErrNoTarget is an older version's refusal of Resume for a node with
+	// no target, which a reply kept from then, or an older agent's, still
+	// carries. A node that serves no target resumes, and waits for one
+	// (ADR 0028).
 	ErrNoTarget = errors.New("the node has no target: choose a target first")
 	// ErrRemoving refuses every command but Emergency stop while the
 	// node is being removed.
@@ -164,15 +167,12 @@ func (a *applying) commanded(e Event) availability.Event {
 // availability.
 func (a *applying) command(e Command) availability.Event {
 	_, stop := e.Event.(availability.EmergencyStop)
-	_, resume := e.Event.(availability.Resume)
 	budget, setsBudget := e.Event.(availability.SetBudget)
 	_, empty := e.Event.(availability.EmptyCache)
 	containers, setsContainers := e.Event.(availability.SetContainers)
 	switch {
 	case a.n.Removal.Started && !stop:
 		a.replying.Refused = ErrRemoving
-	case resume && a.n.Target == "":
-		a.replying.Refused = ErrNoTarget
 	case setsBudget && a.n.Machine.check(budget) != nil:
 		a.replying.Refused = a.n.Machine.check(budget)
 	case empty && !a.n.Availability.Cache.On:
@@ -185,6 +185,9 @@ func (a *applying) command(e Command) availability.Event {
 		a.replying.Refused = ErrNoCrun
 	default:
 		ev, err := a.n.desktopEvent(e)
+		if err == nil {
+			ev, err = a.n.driveEvent(Command{ID: e.ID, Origin: e.Origin, Event: ev, Local: e.Local})
+		}
 		if err != nil {
 			a.replying.Refused = err
 			break

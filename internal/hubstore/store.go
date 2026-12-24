@@ -5,7 +5,6 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/meschoening/silkpool/internal/node"
@@ -79,6 +78,7 @@ func (s *Store) Apply(e Event, now time.Time) ([]Effect, error) {
 	if err := a.apply(e); err != nil {
 		return nil, err
 	}
+	a.forgetDropped()
 	if err := s.commit(a.hub, a.history, a.prune); err != nil {
 		s.broken = err
 		return nil, err
@@ -190,7 +190,6 @@ func (a *applying) apply(e Event) error {
 	case SetSettings:
 		from, to := a.hub.Settings.PoolLabel, e.Settings.PoolLabel
 		a.hub.Settings = e.Settings
-		a.hub.Pool.DefaultTarget = e.Settings.DefaultTarget
 		if from != to {
 			a.keep(pool.Entry{At: a.now, Origin: e.Origin, What: pool.PoolLabelChanged{From: from, To: to}})
 			// Every runner carries the pool label, so each node's runners
@@ -238,26 +237,19 @@ func (a *applying) apply(e Event) error {
 		a.hub.Targets = put(a.hub.Targets, e.Target, func(t Target) bool { return t.Key == e.Target.Key })
 		a.pool(pool.AddTarget{Target: e.Target.Key, Scope: e.Target.Scope(), Origin: e.Origin, Authorized: a.authorizedOf(e.Target.Connection)})
 		if added {
+			a.hub.Dropped = without(a.hub.Dropped, e.Target.Key)
 			a.versions(runnerapp.Added{Target: e.Target.Key})
 		}
-		if a.hub.Settings.DefaultTarget == "" {
-			a.setDefault(e.Target.Key)
-		}
 	case DropTarget:
-		if users := a.users(e.Key); len(users) > 0 {
-			a.effects = append(a.effects, pool.ChangeRefused{Reason: TargetInUse{Target: e.Key, Nodes: users}})
+		i := slices.IndexFunc(a.hub.Targets, func(t Target) bool { return t.Key == e.Key })
+		if i < 0 {
 			return nil
 		}
-		a.hub.Targets = slices.DeleteFunc(slices.Clone(a.hub.Targets), func(t Target) bool { return t.Key == e.Key })
+		a.hub.Dropped = append(slices.Clone(a.hub.Dropped), a.hub.Targets[i])
+		a.hub.Targets = without(a.hub.Targets, e.Key)
 		a.versions(runnerapp.Dropped{Target: e.Key})
 		a.pool(pool.DropTarget{Target: e.Key, Origin: e.Origin})
-		if a.hub.Settings.DefaultTarget == e.Key {
-			next := ""
-			if len(a.hub.Targets) > 0 {
-				next = a.hub.Targets[0].Key
-			}
-			a.setDefault(next)
-		}
+		a.records(registration.TargetRemoved{Target: e.Key})
 	case SetLabels:
 		a.setLabels(e)
 	default:
@@ -317,38 +309,28 @@ func (a *applying) authorize(c Connection) {
 	}
 }
 
-// setDefault makes key the target new nodes get, in the settings and the
-// pool.
-func (a *applying) setDefault(key string) {
-	a.hub.Settings.DefaultTarget = key
-	a.hub.Pool.DefaultTarget = key
+// without returns targets without the one key names.
+func without(targets []Target, key string) []Target {
+	return slices.DeleteFunc(slices.Clone(targets), func(t Target) bool { return t.Key == key })
 }
 
-// users returns the names of the nodes that use the target key, in the
-// order they enrolled. A tombstone uses none.
-func (a *applying) users(key string) []string {
-	var names []string
-	for _, n := range a.hub.Pool.Nodes {
-		if n.Uses(key) && n.Removed.IsZero() {
-			names = append(names, n.Name)
+// forgetDropped forgets each removed target whose registrations are all
+// gone, and the mints that failed in one the Hub no longer holds.
+func (a *applying) forgetDropped() {
+	if len(a.hub.Dropped) > 0 {
+		a.hub.Dropped = slices.DeleteFunc(slices.Clone(a.hub.Dropped), func(t Target) bool {
+			return !slices.ContainsFunc(a.hub.Records.Runners, func(r registration.Record) bool { return r.Target == t.Key })
+		})
+		if len(a.hub.Dropped) == 0 {
+			a.hub.Dropped = nil
 		}
 	}
-	return names
-}
-
-// TargetInUse refuses removing a target that nodes use, naming them: the
-// operator gives them another target first.
-type TargetInUse struct {
-	Target string
-	Nodes  []string
-}
-
-func (e TargetInUse) Error() string {
-	if len(e.Nodes) == 1 {
-		return fmt.Sprintf("the target %s is used by %s: give it another target first", e.Target, e.Nodes[0])
+	for key := range a.hub.Records.Mints {
+		if _, held := a.hub.Pool.Targets[key]; !held {
+			a.hub.Records.Mints = maps.Clone(a.hub.Records.Mints)
+			delete(a.hub.Records.Mints, key)
+		}
 	}
-	names := strings.Join(e.Nodes[:len(e.Nodes)-1], ", ") + " and " + e.Nodes[len(e.Nodes)-1]
-	return fmt.Sprintf("the target %s is used by %s: give them another target first", e.Target, names)
 }
 
 // put returns list with v in place of the element match finds, or
@@ -391,7 +373,7 @@ func (a *applying) pool(e pool.Event) []pool.Effect {
 		case pool.DeleteRegistrations:
 			a.records(registration.Removing{Node: eff.Node})
 		case pool.RetireRunners:
-			a.records(registration.RunnersOutdated{Node: eff.Node})
+			a.records(registration.RunnersOutdated{Node: eff.Node, Target: eff.Target})
 		case pool.RunnerVersionRefused:
 			a.versions(runnerapp.Refused{Target: eff.Target, Version: eff.Version})
 		case pool.AnswerRemoved:

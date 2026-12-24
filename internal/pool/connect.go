@@ -51,7 +51,8 @@ func (e VersionMismatch) Error() string {
 // connected accepts n's new connection, which replaces any it holds,
 // unless n is a tombstone or the Hub refuses its version. An accepted
 // connection ends a refusal episode, writes the gap since n's last one
-// ended, if it ended while the Hub ran, and gets n's Hub settings.
+// ended, if it ended while the Hub ran, and gets n's Hub settings, unless
+// its agent is from before nodes shared the Hub's targets.
 func (a *applying) connected(n *Node, e Connected) {
 	if !n.Removed.IsZero() {
 		a.emit(AnswerRemoved{Node: n.ID})
@@ -78,7 +79,14 @@ func (a *applying) connected(n *Node, e Connected) {
 	if replaced {
 		a.replaced(n)
 	}
-	a.emit(Send{Node: n.ID, Message: a.p.settings(*n)})
+	if n.OneTarget = e.OneTarget; n.OneTarget {
+		// It keeps the settings it has, if any, and takes no more jobs: its idle
+		// runners go, and a busy one finishes.
+		a.emit(RetireRunners{Node: n.ID})
+	}
+	if !n.OneTarget || a.p.lacksTarget(*n) {
+		a.emit(Send{Node: n.ID, Message: a.p.settings(*n)})
+	}
 	if replaced && n.Removing {
 		a.send(n, n.Remove.ID, n.Remove)
 	}

@@ -132,6 +132,8 @@ var (
 		node.NoticeDesktopJob:       "desktop-job",
 		node.NoticeDesktopLeftovers: "desktop-leftovers",
 		node.NoticeFullDiskAccess:   "no-full-disk-access",
+		node.NoticeOpenDrive:        "open-drive",
+		node.NoticeReadableEntry:    "readable-entry",
 	})
 	approvals = NewCodes("desktop job approval", map[node.Approval]string{
 		node.NotAsked: "",
@@ -151,6 +153,8 @@ var refusals = []struct {
 	code string
 	err  error
 }{
+	// Before stale, which it wraps.
+	{"drive-gone", node.ErrDriveGone},
 	{"stale", availability.ErrStale},
 	{"auto-resume-off", availability.ErrAutoResumeOff},
 	{"invalid", availability.ErrInvalid},
@@ -173,6 +177,11 @@ var refusals = []struct {
 	{"not-a-question", node.ErrNotAQuestion},
 	{"too-late", node.ErrTooLate},
 	{"not-waiting", node.ErrNotWaiting},
+	{"drives-not-local", node.ErrDrivesNotLocal},
+	{"no-drives", node.ErrNoDrives},
+	{"drives-unlisted", node.ErrDrivesUnlisted},
+	{"no-such-drive", node.ErrNoSuchDrive},
+	{"system-drive", node.ErrSystemDrive},
 }
 
 // An Error is an error's stored form: the stable code of the refusal it

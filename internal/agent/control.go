@@ -83,6 +83,86 @@ func (c controlled) Command(ctx context.Context, cmd node.Command) (node.Reply, 
 	return c.a.Do(ctx, cmd)
 }
 
+func (c controlled) CheckDrives(ctx context.Context) error { return c.a.CheckDrives(ctx) }
+
+func (c controlled) BlockDrive(ctx context.Context, id string) error { return c.a.BlockDrive(ctx, id) }
+
+// DriveChecker is an OS that can check the machine's drives other than
+// the system drive at once (agentos.OS.CheckDrives, ADR 0027).
+type DriveChecker interface {
+	CheckDrives(ctx context.Context) (node.Drives, error)
+}
+
+// DriveBlocker is an OS that does more to block a drive the operator
+// blocks than a check does, as a Mac's turns its ownership on
+// (agentos.OS.BlockDrive, #520).
+type DriveBlocker interface {
+	BlockDrive(ctx context.Context, id string) (node.Drives, error)
+}
+
+// DriveWatcher is an OS that can watch the machine's drives, and check
+// them with check once their changes settle (agentos.OS.WatchDrives,
+// #513).
+type DriveWatcher interface {
+	WatchDrives(check func(ctx context.Context) error)
+}
+
+// CheckDrives checks the machine's drives other than the system drive
+// at once, with the drives the node allowed for jobs as its latest
+// ApplyDrives told the OS, and applies what it found, so the node lists
+// the drives as they are now: also when the check says it couldn't do
+// all it should, which it returns. An OS that can't check its drives
+// checks nothing, and says why.
+func (a *Agent) CheckDrives(ctx context.Context) error {
+	dc, ok := a.c.OS.(DriveChecker)
+	if !ok {
+		return ErrNoDriveCheck
+	}
+	return a.checked(ctx, dc.CheckDrives)
+}
+
+// BlockDrive is CheckDrives once the node took the block of the drive
+// whose volume's ID is id: the OS blocks that drive as only the
+// operator's own command may (DriveBlocker), where it can. A
+// node.NotBlocked says the drives are listed, but that one isn't blocked.
+func (a *Agent) BlockDrive(ctx context.Context, id string) error {
+	b, ok := a.c.OS.(DriveBlocker)
+	if !ok || id == "" {
+		return a.CheckDrives(ctx)
+	}
+	return a.checked(ctx, func(ctx context.Context) (node.Drives, error) { return b.BlockDrive(ctx, id) })
+}
+
+// checked runs check, and applies the drives it found (CheckDrives).
+func (a *Agent) checked(ctx context.Context, check func(context.Context) (node.Drives, error)) error {
+	d, err := check(ctx)
+	if d.System == "" {
+		return err
+	}
+	// What the OS reported before, such as an earlier check's drives,
+	// applies first, so it can't land on top of this check's.
+	var applyErr error
+	if !a.query(ctx, func() {
+		for _, e := range a.inbox.take() {
+			a.apply(e)
+		}
+		a.apply(d)
+		applyErr = a.err
+	}) {
+		return ErrStopped
+	}
+	if applyErr != nil {
+		return applyErr
+	}
+	if err != nil && !errors.As(err, new(node.NotBlocked)) {
+		return control.GuardsLeft{Err: err}
+	}
+	return err
+}
+
+// ErrNoDriveCheck is an agent whose OS can't check its drives.
+var ErrNoDriveCheck = errors.New("only a Windows or a Mac node checks its drives so far")
+
 func (c controlled) Dismiss(ctx context.Context, d node.Dismiss) (node.Reply, error) {
 	return c.a.Do(ctx, d)
 }

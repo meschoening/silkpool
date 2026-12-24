@@ -79,7 +79,8 @@ func (h *Hub) spend(s Spent) {
 // of the waiting jobs is out, nor a scheduled read while a lookup is,
 // though ReadJobsNow's, which tests and the CLI ask for, reads at once;
 // and they take turns: at most one lookup
-// goes between two reads, so neither keeps the other from going. A
+// goes between two reads, so neither keeps the other from going, unless
+// the connection has nothing to read, as once its last target is removed. A
 // lookup that can't go yet waits its turn, and the loop tries again
 // every JobsCheck, and as a read or a lookup ends. One whose record is
 // gone, or no longer looking, by its turn is dropped. A lookup for a
@@ -88,12 +89,12 @@ func (h *Hub) spend(s Spent) {
 // lookUp has GitHub carry out a lookup once the connection's budget
 // allows it.
 func (h *Hub) lookUp(eff registration.FindJob) {
-	i := slices.IndexFunc(h.store.Hub().Targets, func(t hubstore.Target) bool { return t.Key == eff.Target })
-	if i < 0 {
+	t, ok := h.store.Hub().Target(eff.Target)
+	if !ok {
 		h.github(eff)
 		return
 	}
-	account := h.store.Hub().Targets[i].Connection
+	account := t.Connection
 	// A runner waits once: the newest lookup takes the place of one still
 	// waiting, as from before its node reconnected.
 	if i := slices.IndexFunc(h.lookups[account], func(w registration.FindJob) bool { return w.Runner == eff.Runner }); i >= 0 {
@@ -115,7 +116,7 @@ func (h *Hub) nextLookup(account string) {
 		delete(h.lookups, account)
 		return
 	}
-	if h.lookingUp[account] != "" || h.readingJobs[account] || h.lookedUpOnce[account] || h.nextJobs[account].After(h.c.Now().Add(JobsEvery)) {
+	if h.lookingUp[account] != "" || h.readingJobs[account] || h.lookedUpOnce[account] && h.reads(account) || h.nextJobs[account].After(h.c.Now().Add(JobsEvery)) {
 		return
 	}
 	h.lookedUpOnce[account] = true
@@ -181,9 +182,10 @@ type TargetRead struct {
 type TargetJobs struct {
 	Target string
 	// Read is when GitHub last listed them, or zero if it never has since
-	// the Hub started, and Jobs what it listed, oldest first.
-	Read time.Time
-	Jobs []github.QueuedJob
+	// the Hub started, Began when that read began, and Jobs what it
+	// listed, oldest first.
+	Read, Began time.Time
+	Jobs        []github.QueuedJob
 	// Failed is why the last read since then failed, and FailedAt when, or
 	// both are zero.
 	Failed   string
@@ -259,17 +261,23 @@ func (h *Hub) jobsDue(all bool) []string {
 	if h.c.GitHub == nil {
 		return nil
 	}
-	state, at := h.store.Hub(), h.c.Now()
+	at := h.c.Now()
 	var due []string
-	for _, c := range state.Connections {
-		has := slices.ContainsFunc(state.Targets, func(t hubstore.Target) bool {
-			return t.Connection == c.Account && state.Pool.Targets[t.Key].Served()
-		})
-		if has && (all || !at.Before(h.nextJobs[c.Account])) {
+	for _, c := range h.store.Hub().Connections {
+		if h.reads(c.Account) && (all || !at.Before(h.nextJobs[c.Account])) {
 			due = append(due, c.Account)
 		}
 	}
 	return due
+}
+
+// reads reports whether the connection has a target whose waiting jobs the
+// Hub reads: one it serves, neither lost nor refused.
+func (h *Hub) reads(account string) bool {
+	state := h.store.Hub()
+	return slices.ContainsFunc(state.Targets, func(t hubstore.Target) bool {
+		return t.Connection == account && state.Pool.Targets[t.Key].Served()
+	})
 }
 
 // beginJobs begins a read of a connection's waiting jobs.
@@ -295,7 +303,7 @@ func (h *Hub) keepJobs(r JobsRead) {
 		if t.Failed != "" {
 			tj.Failed, tj.FailedAt = t.Failed, at
 		} else {
-			tj = TargetJobs{Target: t.Target, Read: at, Jobs: t.Jobs}
+			tj = TargetJobs{Target: t.Target, Read: at, Began: h.jobsBegan[r.Account], Jobs: t.Jobs}
 		}
 		h.waiting[t.Target] = tj
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/meschoening/silkpool/internal/agentos"
 	"github.com/meschoening/silkpool/internal/agentstore"
 	"github.com/meschoening/silkpool/internal/control"
+	"github.com/meschoening/silkpool/internal/exposure"
 	"github.com/meschoening/silkpool/internal/macfda"
 	"github.com/meschoening/silkpool/internal/node"
 	"github.com/meschoening/silkpool/internal/runnerapp"
@@ -76,6 +77,17 @@ func runAgent(ctx context.Context, args []string) int {
 	return 0
 }
 
+// watchDrives watches the Mac's volumes for the OS
+// (agentos.Config.WatchDrives). A watch that ends early is logged: the
+// drives are then looked at only when they were before it.
+func watchDrives(log *slog.Logger) func(changed func()) (func(), error) {
+	return func(changed func()) (func(), error) {
+		return exposure.WatchMounts(changed, func(err error) {
+			log.Warn("can't watch the drives any more, so they're looked at only as a slot is prepared, or with another exposure check", "err", err)
+		})
+	}
+}
+
 func serve(ctx context.Context, f folders) error {
 	if os.Geteuid() != 0 {
 		return errors.New("the agent runs as root, as its LaunchDaemon starts it")
@@ -110,6 +122,11 @@ func serve(ctx context.Context, f folders) error {
 		// Without Full Disk Access the clean can't finish, so each slot
 		// asks first (#306).
 		FullDiskAccess: fullDiskAccess,
+		Drives:         slots.Drives,
+		AllowDrives:    slots.AllowDrives,
+		CheckDrives:    slots.CheckDrives,
+		BlockDrive:     slots.BlockDrive,
+		WatchDrives:    watchDrives(log),
 	})
 	// The OS stops before the slots close; its runners run on.
 	defer machineOS.Wait()

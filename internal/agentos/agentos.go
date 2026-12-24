@@ -10,7 +10,8 @@
 // events, audit trail, notices and redaction".
 //
 // Each slot's effects run one at a time, in the order the node asked for
-// them, and the installs' one at a time too. A runner's listener is
+// them, but for the exposure check alone (node.CheckExposure), which
+// nothing waits for, and the installs' one at a time too. A runner's listener is
 // followed on a goroutine of its own, from its start, or from the
 // agent's start for one still alive, until its unit ends. From its job's
 // start, the OS also looks for the job's worker in the unit, its cgroup

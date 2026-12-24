@@ -3,14 +3,11 @@ package hubops
 import (
 	"context"
 	"slices"
-	"strings"
 	"time"
 
-	"github.com/meschoening/silkpool/internal/availability"
-	"github.com/meschoening/silkpool/internal/github"
+	"github.com/meschoening/silkpool/internal/assign"
 	"github.com/meschoening/silkpool/internal/hub"
 	"github.com/meschoening/silkpool/internal/hubstore"
-	"github.com/meschoening/silkpool/internal/node"
 	"github.com/meschoening/silkpool/internal/pool"
 	"github.com/meschoening/silkpool/internal/wording"
 )
@@ -43,9 +40,12 @@ type Job struct {
 	// URL is its page on GitHub.
 	URL string `json:"url"`
 	// Nodes are the nodes that could take it, in the order they
-	// enrolled: those with a slot within their slot limit that uses its
-	// target, and whose runners carry every label it asks for.
+	// enrolled: every one that serves its target, and whose runners carry
+	// every label it asks for.
 	Nodes []JobNode `json:"nodes"`
+	// Stuck says that no node can take it now, and why, once it has
+	// waited long enough to say so, or is nil.
+	Stuck *Stuck `json:"stuck,omitempty"`
 }
 
 // A JobNode is a node that could take a waiting job, and what keeps it
@@ -104,12 +104,12 @@ func (o *Ops) Jobs(ctx context.Context) (JobList, error) {
 	if err != nil {
 		return JobList{}, err
 	}
-	return jobList(h, reads), nil
+	return jobList(h, reads, o.c.Now()), nil
 }
 
 // jobList returns the waiting jobs of reads, read when the Hub's state
-// was h.
-func jobList(h hubstore.Hub, reads []hub.TargetJobs) JobList {
+// was h, and which of them are stuck at now.
+func jobList(h hubstore.Hub, reads []hub.TargetJobs, now time.Time) JobList {
 	out := JobList{Jobs: []Job{}, Targets: []TargetRead{}, PoolLabel: h.Settings.PoolLabel}
 	for _, r := range reads {
 		tr := TargetRead{Target: r.Target, Failed: r.Failed}
@@ -133,7 +133,7 @@ func jobList(h hubstore.Hub, reads []hub.TargetJobs) JobList {
 			continue
 		}
 		for _, j := range r.Jobs {
-			if !hasLabel(j.Labels, h.Settings.PoolLabel) && !hasLabel(j.Labels, github.DesktopLabel(h.Settings.PoolLabel)) {
+			if !assign.Waits(h.Settings.PoolLabel, j.Labels) {
 				continue
 			}
 			out.Jobs = append(out.Jobs, Job{
@@ -144,56 +144,26 @@ func jobList(h hubstore.Hub, reads []hub.TargetJobs) JobList {
 		}
 	}
 	slices.SortStableFunc(out.Jobs, func(a, b Job) int { return a.Queued.Compare(b.Queued) })
+	markStuck(h, out.Jobs, now)
 	return out
 }
 
+// assigning returns the part of h that says which slots could take a
+// waiting job, as the Hub's own choice of a slot's target has it.
+func assigning(h hubstore.Hub) assign.State {
+	return assign.State{Pool: h.Pool, Labels: h.Labels, PoolLabel: h.Settings.PoolLabel}
+}
+
 // takers returns the nodes that could take a job waiting in target on
-// labels: those that aren't removed or being removed, have a slot within
-// their slot limit that uses target, and
-// whose runners carry every one of labels, ignoring case. A node whose
-// platform the Hub doesn't know has no runners, so it takes nothing.
-// While a node's desktop jobs are on, its desktop slot's runners carry
-// the desktop label and its platform alone, and its other slots' the
-// pool label's (ADR 0022): a desktop job, which asks for the desktop
-// label, can be taken only by a desktop slot, and an ordinary job never.
+// labels: those with a slot that could (assign.State.SlotsFor).
 func takers(h hubstore.Hub, target string, labels []string) []JobNode {
 	out := []JobNode{}
 	for _, n := range h.Pool.Nodes {
-		if !n.Removed.IsZero() || n.Removing {
-			continue
-		}
-		osName, arch := osArch(n.Platform)
-		if osName == "" {
-			continue
-		}
-		carries := append([]string{h.Settings.PoolLabel, osName, arch}, h.Labels[n.ID]...)
-		takes := runsFor(n, target, func(slot int) bool { return !desktopOn(n) || slot != node.DesktopSlot })
-		if desktopOn(n) && hasLabel(labels, github.DesktopLabel(h.Settings.PoolLabel)) {
-			carries = []string{github.DesktopLabel(h.Settings.PoolLabel), osName, arch}
-			takes = runsFor(n, target, func(slot int) bool { return slot == node.DesktopSlot })
-		}
-		if takes && !slices.ContainsFunc(labels, func(l string) bool { return !hasLabel(carries, l) }) {
+		if len(assigning(h).SlotsFor(n, target, labels)) > 0 {
 			out = append(out, jobNodeOf(n))
 		}
 	}
 	return out
-}
-
-// runsFor reports whether a slot of n that mine holds, within its slot
-// limit, as it last reported it, or one slot if it never has, registers
-// its runners in target: a slot past the limit runs nothing. What the
-// node reported is held to the limits a slot limit can have.
-func runsFor(n pool.Node, target string, mine func(slot int) bool) bool {
-	limit := 1
-	if n.Mirror.Enrolled {
-		limit = min(max(n.Mirror.Availability.SlotLimit, 1), availability.MaxSlotLimit)
-	}
-	for slot := 1; slot <= limit; slot++ {
-		if mine(slot) && n.TargetOf(slot) == target {
-			return true
-		}
-	}
-	return false
 }
 
 // jobNodeOf returns n as a waiting job lists it.
@@ -208,11 +178,4 @@ func jobNodeOf(n pool.Node) JobNode {
 		out.State = wording.View{Node: n.Mirror, Name: n.Name}.State()
 	}
 	return out
-}
-
-// hasLabel reports whether labels holds label, ignoring case and spaces
-// around it, as GitHub matches runs-on.
-func hasLabel(labels []string, label string) bool {
-	label = strings.TrimSpace(label)
-	return slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(strings.TrimSpace(l), label) })
 }

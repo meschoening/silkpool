@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/meschoening/silkpool/internal/node"
@@ -72,13 +73,17 @@ type Challenge struct {
 // Sign. Authorized reports that the agent runs only authorized users'
 // jobs (ADR 0021): it's new since protocol 1 began, and the Hub grants
 // no runner to an agent that doesn't say so, which an older agent
-// doesn't.
+// doesn't. SharesTargets reports that it can be told the target of each
+// runner, and keeps a list of authorized users for each account whose
+// targets its node serves (ADR 0028). It's newer still, and the Hub
+// grants no runner to an agent that doesn't say so either.
 type Hello struct {
-	Protocol   int
-	Node       string
-	Platform   runnerapp.Platform
-	Signature  []byte
-	Authorized bool
+	Protocol      int
+	Node          string
+	Platform      runnerapp.Platform
+	Signature     []byte
+	Authorized    bool
+	SharesTargets bool
 }
 
 // Accepted tells the agent the Hub accepted its connection. Messages of
@@ -109,6 +114,8 @@ type Granted struct {
 	Slot      int
 	Runner    string
 	JITConfig secret.Value
+	// Target is the target the runner is registered in (ADR 0028).
+	Target string
 	// Desktop reports that the runner carries the desktop label (ADR
 	// 0022).
 	Desktop bool
@@ -170,11 +177,12 @@ type challengeBody struct {
 }
 
 type helloBody struct {
-	Protocol   int    `json:"protocol"`
-	Node       string `json:"node"`
-	Platform   string `json:"platform"`
-	Signature  []byte `json:"signature"`
-	Authorized bool   `json:"authorized,omitempty"`
+	Protocol      int    `json:"protocol"`
+	Node          string `json:"node"`
+	Platform      string `json:"platform"`
+	Signature     []byte `json:"signature"`
+	Authorized    bool   `json:"authorized,omitempty"`
+	SharesTargets bool   `json:"shares_targets,omitempty"`
 }
 
 type commandBody struct {
@@ -206,24 +214,31 @@ type removeBody struct {
 	Origin store.Origin `json:"origin,omitzero"`
 }
 
+// settingsBody is a node's Hub settings. Its fields but RunnerApp are new
+// since protocol 1 began (ADR 0028), in place of a target and one list of
+// authorized users. SharesTargets says the Hub shares its targets:
+// settings without it are an older Hub's, which say nothing the agent
+// reads but RunnerApp.
 type settingsBody struct {
-	Target string      `json:"target,omitempty"`
-	Scope  store.Scope `json:"scope,omitzero"`
-	// SlotTargets is new since protocol 1 began, and optional: an agent
-	// that doesn't read it still gets each slot's runners in the slot's
-	// target, which the Hub picks as it mints them.
-	SlotTargets []store.SlotTarget `json:"slot_targets,omitempty"`
-	RunnerApp   store.RunnerApp    `json:"runner_app,omitzero"`
-	// Authorized is new since protocol 1 began, and optional: an agent
-	// that doesn't read it gets no runners (ADR 0021), and one that does
-	// takes none while it's missing.
-	Authorized []string `json:"authorized,omitempty"`
+	SharesTargets bool            `json:"shares_targets,omitempty"`
+	Targets       []store.Target  `json:"targets,omitempty"`
+	Excluded      []string        `json:"excluded,omitempty"`
+	Lists         []store.List    `json:"lists,omitempty"`
+	RunnerApp     store.RunnerApp `json:"runner_app,omitzero"`
+	// Target, Scope and Authorized are the first of Targets whose account
+	// has a list, as an agent from before then reads its one: with a target
+	// and its list, it resumes and asks for a runner, which the Hub refuses, saying to upgrade it. A newer one
+	// doesn't read them.
+	Target     string      `json:"target,omitempty"`
+	Scope      store.Scope `json:"scope,omitzero"`
+	Authorized []string    `json:"authorized,omitempty"`
 }
 
 type grantedBody struct {
 	Slot      int    `json:"slot"`
 	Runner    string `json:"runner"`
 	JITConfig string `json:"jit_config"`
+	Target    string `json:"target,omitempty"`
 	// Desktop is new since protocol 1 began: a Hub that doesn't send it
 	// minted an ordinary runner, which the desktop slot never starts.
 	Desktop bool `json:"desktop,omitempty"`
@@ -294,7 +309,7 @@ func EncodeToAgent(m any) ([]byte, error) {
 	case Ping:
 		return encode(typePing, nil)
 	case Granted:
-		return encode(typeGranted, grantedBody{Slot: m.Slot, Runner: m.Runner, JITConfig: m.JITConfig.Reveal(), Desktop: m.Desktop})
+		return encode(typeGranted, grantedBody{Slot: m.Slot, Runner: m.Runner, JITConfig: m.JITConfig.Reveal(), Target: m.Target, Desktop: m.Desktop})
 	case node.Command:
 		if m.Local {
 			return nil, errors.New("wire: the Hub never sends a command of the node's own")
@@ -330,7 +345,15 @@ func EncodeToAgent(m any) ([]byte, error) {
 		}
 		return encode(typeRemove, removeBody{ID: m.ID, Origin: origin})
 	case node.HubSettings:
-		return encode(typeSettings, settingsBody{Target: m.Target, Scope: store.Scope(m.Scope), SlotTargets: store.FromSlotTargets(m.SlotTargets), RunnerApp: store.RunnerApp(m.RunnerApp), Authorized: m.Authorized})
+		body := settingsBody{SharesTargets: !m.OlderHub, Targets: store.FromTargets(m.Targets), Excluded: m.Excluded, Lists: store.FromLists(m.Authorized), RunnerApp: store.RunnerApp(m.RunnerApp)}
+		for _, t := range body.Targets {
+			for _, l := range body.Lists {
+				if body.Target == "" && strings.EqualFold(l.Owner, t.Scope.Owner) {
+					body.Target, body.Scope, body.Authorized = t.Key, t.Scope, l.Logins
+				}
+			}
+		}
+		return encode(typeSettings, body)
 	case node.GrantFailed:
 		reason, err := store.FromReason(m.Reason)
 		if err != nil {
@@ -380,7 +403,7 @@ func DecodeToAgent(b []byte) (any, error) {
 	case typeGranted:
 		var body grantedBody
 		err := decode(env, &body)
-		return Granted{Slot: body.Slot, Runner: body.Runner, JITConfig: secret.New(body.JITConfig), Desktop: body.Desktop}, err
+		return Granted{Slot: body.Slot, Runner: body.Runner, JITConfig: secret.New(body.JITConfig), Target: body.Target, Desktop: body.Desktop}, err
 	case typeCommand:
 		var body commandBody
 		if err := decode(env, &body); err != nil {
@@ -419,7 +442,7 @@ func DecodeToAgent(b []byte) (any, error) {
 	case typeSettings:
 		var body settingsBody
 		err := decode(env, &body)
-		return node.HubSettings{Target: body.Target, Scope: node.Scope(body.Scope), SlotTargets: store.ToSlotTargets(body.SlotTargets), RunnerApp: node.RunnerApp(body.RunnerApp), Authorized: body.Authorized}, err
+		return node.HubSettings{Targets: store.ToTargets(body.Targets), Excluded: body.Excluded, RunnerApp: node.RunnerApp(body.RunnerApp), Authorized: store.ToLists(body.Lists), OlderHub: !body.SharesTargets}, err
 	case typeGrantFailed:
 		var body grantFailedBody
 		if err := decode(env, &body); err != nil {
@@ -455,7 +478,7 @@ func DecodeToAgent(b []byte) (any, error) {
 func EncodeToHub(m any) ([]byte, error) {
 	switch m := m.(type) {
 	case Hello:
-		return encode(typeHello, helloBody{Protocol: m.Protocol, Node: m.Node, Platform: string(m.Platform), Signature: m.Signature, Authorized: m.Authorized})
+		return encode(typeHello, helloBody{Protocol: m.Protocol, Node: m.Node, Platform: string(m.Platform), Signature: m.Signature, Authorized: m.Authorized, SharesTargets: m.SharesTargets})
 	case Ping:
 		return encode(typePing, nil)
 	case node.Node:
@@ -510,10 +533,18 @@ func DecodeToHub(b []byte) (any, error) {
 	case typeHello:
 		var body helloBody
 		err := decode(env, &body)
-		return Hello{Protocol: body.Protocol, Node: body.Node, Platform: runnerapp.Platform(body.Platform), Signature: body.Signature, Authorized: body.Authorized}, err
+		return Hello{Protocol: body.Protocol, Node: body.Node, Platform: runnerapp.Platform(body.Platform), Signature: body.Signature, Authorized: body.Authorized, SharesTargets: body.SharesTargets}, err
 	case typePing:
 		return Ping{}, nil
 	case typeReport:
+		// An agent from before nodes shared the Hub's targets states its one
+		// target and its slots' in fields of their own. Read as targets, its
+		// page still shows where its runners are (ADR 0028).
+		shared, err := store.ShareTargets(env.Body)
+		if err != nil {
+			return nil, fmt.Errorf("wire: a %s message whose body isn't one: %w", env.Type, err)
+		}
+		env.Body = shared
 		var body store.Node
 		if err := decode(env, &body); err != nil {
 			return nil, err

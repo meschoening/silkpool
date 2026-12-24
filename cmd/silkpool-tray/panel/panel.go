@@ -249,7 +249,7 @@ func (p *Panel) node() ui.Node {
 	return ui.Node{
 		View: wording.View{Node: s.node, Name: s.name, Clock: wording.Clock{Now: p.now(), Zone: s.zone, Own: s.own},
 			HubSince: s.hubSince, Smooth: true},
-		Post: Path,
+		Post: Path, AtNode: true,
 	}
 }
 
@@ -433,6 +433,7 @@ func (p *Panel) routes() *http.ServeMux {
 	m.HandleFunc("POST "+Path+"/desktop", p.desktop)
 	m.HandleFunc("POST "+Path+"/desktop-auto", p.desktopAuto)
 	m.HandleFunc("POST "+Path+"/desktop-forget", p.desktopForget)
+	m.HandleFunc("POST "+Path+"/allow-drive", p.allowDrive)
 	return m
 }
 

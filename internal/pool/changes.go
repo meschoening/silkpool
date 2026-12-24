@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/meschoening/silkpool/internal/availability"
 	"github.com/meschoening/silkpool/internal/node"
 )
 
@@ -88,109 +87,67 @@ type AuthorizedUsersSet struct {
 	From, Logins []string
 }
 
-// UnknownTarget refuses giving a node a target the Hub doesn't hold.
+// UnknownTarget refuses excluding or including a target the Hub doesn't
+// hold.
 type UnknownTarget struct{ Target string }
 
 func (e UnknownTarget) Error() string {
-	return fmt.Sprintf("the Hub has no target %q: add it first", e.Target)
+	return fmt.Sprintf("the Hub has no target %q", e.Target)
 }
 
-// NoNodeTarget refuses giving slots of Node a target while the node has
-// none of its own, which every other slot would run jobs for.
-type NoNodeTarget struct{ Node string }
+// ExcludedTarget records that the operator had the entry's node exclude
+// Target: it runs no more jobs for it (ADR 0028). IncludedTarget records
+// that they undid that.
+type (
+	ExcludedTarget struct{ Target string }
+	IncludedTarget struct{ Target string }
+)
 
-func (e NoNodeTarget) Error() string {
-	return fmt.Sprintf("%s has no target: give it one first, for every slot, then give slots their own", e.Node)
+// exclude has n exclude the target e names: it writes it, sends n its Hub
+// settings if it's connected, and retires n's runners there, unless n is
+// a tombstone or excludes it already. A target the pool doesn't hold is
+// refused.
+func (a *applying) exclude(n *Node, e Exclude) {
+	if !a.changesTarget(n, e.Target) || n.Excludes(e.Target) {
+		return
+	}
+	n.Excluded = append(slices.Clone(n.Excluded), e.Target)
+	a.store(Entry{Node: n.ID, At: a.now, Origin: e.Origin, What: ExcludedTarget{Target: e.Target}})
+	a.sendSettings(func(m Node) bool { return m.ID == n.ID })
+	a.emit(RetireRunners{Node: n.ID, Target: e.Target})
 }
 
-// OtherOwner refuses giving slots of Node a target, Target, whose owner,
-// Owner, isn't that of the node's other targets, Has. Slots on a machine
-// share one service account, so a node serves one owner (ADR 0005).
-type OtherOwner struct{ Node, Target, Owner, Has string }
-
-func (e OtherOwner) Error() string {
-	return fmt.Sprintf("%s belongs to %s, and %s runs jobs for %s: slots on a machine aren't kept apart, so a node runs jobs for one owner's targets", e.Target, e.Owner, e.Node, e.Has)
+// include undoes n's exclusion of the target e names, writes it, and
+// sends n its Hub settings if it's connected, unless n is a tombstone or
+// serves it already. A target the pool doesn't hold is refused.
+func (a *applying) include(n *Node, e Include) {
+	if !a.changesTarget(n, e.Target) || !n.Excludes(e.Target) {
+		return
+	}
+	n.Excluded = without(n.Excluded, e.Target)
+	a.store(Entry{Node: n.ID, At: a.now, Origin: e.Origin, What: IncludedTarget{Target: e.Target}})
+	a.sendSettings(func(m Node) bool { return m.ID == n.ID })
 }
 
-// retarget gives n's slots their new target, sends n its Hub settings if
-// it's connected, retires its runners, and writes it, unless n is a
-// tombstone or its slots already have the target. A target the pool
-// doesn't hold is refused, and so is giving slots a target while n has
-// none, or one whose owner isn't that of n's other targets.
-func (a *applying) retarget(n *Node, e Retarget) {
+// changesTarget reports whether the operator may change whether n serves
+// target: a tombstone keeps what it excluded, and a target the pool
+// doesn't hold is refused.
+func (a *applying) changesTarget(n *Node, target string) bool {
 	if !n.Removed.IsZero() {
-		return
+		return false
 	}
-	target, slots := n.Retargeted(e.Target, e.Slots)
-	if target == n.Target && slices.Equal(slots, n.SlotTargets) {
-		return
+	if _, ok := a.p.Targets[target]; !ok {
+		a.emit(ChangeRefused{Reason: UnknownTarget{Target: target}})
+		return false
 	}
-	if _, ok := a.p.Targets[e.Target]; !ok {
-		a.emit(ChangeRefused{Reason: UnknownTarget{Target: e.Target}})
-		return
-	}
-	if e.Slots != 0 && n.Target == "" {
-		a.emit(ChangeRefused{Reason: NoNodeTarget{Node: n.Name}})
-		return
-	}
-	if owner, has := a.p.owner(e.Target), a.p.owner(n.Target); e.Slots != 0 && !strings.EqualFold(owner, has) {
-		a.emit(ChangeRefused{Reason: OtherOwner{Node: n.Name, Target: e.Target, Owner: owner, Has: has}})
-		return
-	}
-	from := n.Target
-	if e.Slots != 0 {
-		from = n.TargetOf(e.Slots.Lowest())
-		for _, slot := range e.Slots.Numbers() {
-			if n.TargetOf(slot) != from {
-				from = ""
-			}
-		}
-	}
-	a.store(Entry{Node: n.ID, At: a.now, Origin: e.Origin, What: Retargeted{From: from, To: e.Target, Slots: e.Slots}})
-	n.Target, n.SlotTargets = target, slots
-	if n.Connected {
-		a.emit(Send{Node: n.ID, Message: a.p.settings(*n)})
-	}
-	a.emit(RetireRunners{Node: n.ID})
-}
-
-// Retargeted returns the target and slot targets n has once Retarget
-// gives its slots target: with no slots, target for every slot, and
-// otherwise target for slots, kept apart from n's own target only where
-// it differs.
-func (n Node) Retargeted(target string, slots node.SlotSet) (string, []SlotTarget) {
-	if slots == 0 {
-		return target, nil
-	}
-	var out []SlotTarget
-	for slot := 1; slot <= availability.MaxSlotLimit; slot++ {
-		t := n.TargetOf(slot)
-		if slots.Has(slot) {
-			t = target
-		}
-		if t == n.Target {
-			continue
-		}
-		i := slices.IndexFunc(out, func(st SlotTarget) bool { return st.Target == t })
-		if i < 0 {
-			out = append(out, SlotTarget{Target: t})
-			i = len(out) - 1
-		}
-		out[i].Slots |= node.SlotsOf(slot)
-	}
-	return n.Target, out
-}
-
-// owner returns the owner of the target key, as its scope names it: the
-// repository's owner, or the organization. Each owner is one GitHub
-// account, and so one of the Hub's GitHub connections.
-func (p Pool) owner(key string) string {
-	return p.Targets[key].Scope.Owner
+	return true
 }
 
 // Retargeted records that the operator moved the entry's node From one
 // target To another, or to its first: every slot, or only Slots. From is
-// empty if the slots had no one target before.
+// empty if the slots had no one target before. The Hub writes none any
+// more, since a node serves every target it doesn't exclude (ADR 0028):
+// an older entry still shows.
 type Retargeted struct {
 	From, To string
 	Slots    node.SlotSet

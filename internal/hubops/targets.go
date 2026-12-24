@@ -39,9 +39,7 @@ type Target struct {
 	Target     string     `json:"target"`
 	Kind       TargetKind `json:"kind"`
 	Connection string     `json:"connection"`
-	// Default reports that new nodes get it.
-	Default bool      `json:"default,omitempty"`
-	Added   time.Time `json:"added"`
+	Added      time.Time  `json:"added"`
 	// Lost is when it became a lost target, or zero while the Hub can see
 	// it on GitHub.
 	Lost time.Time `json:"lost,omitzero"`
@@ -50,8 +48,9 @@ type Target struct {
 	// RefusedGroupAllowsPublic.
 	Refused    time.Time `json:"refused,omitzero"`
 	RefusedFor string    `json:"refused_for,omitempty"`
-	// Nodes are the names of the nodes that use it, and RunsOn a runs-on
-	// line for each OS and architecture among them.
+	// Nodes are the names of the nodes that serve it, which is every one
+	// that doesn't exclude it, and RunsOn a runs-on line for each OS and
+	// architecture among them.
 	Nodes  []string `json:"nodes,omitempty"`
 	RunsOn []string `json:"runs_on,omitempty"`
 	// Group is an organization target's runner group, as GitHub reads it
@@ -221,7 +220,8 @@ func (o *Ops) candidates(ctx context.Context, h hubstore.Hub, c hubstore.Connect
 // AddTarget adds the target written as written, once GitHub shows that
 // Silkpool may serve it: a private repository in its connection's
 // installation, or a runner group that doesn't allow public
-// repositories. The first target added is the default.
+// repositories. Every node serves it at once, whichever account it
+// belongs to.
 func (o *Ops) AddTarget(ctx context.Context, from node.Origin, written string) (TargetChange, error) {
 	o.changing.Lock()
 	defer o.changing.Unlock()
@@ -248,8 +248,9 @@ func (o *Ops) AddTarget(ctx context.Context, from node.Origin, written string) (
 	return o.targetChange(ctx, t.Key)
 }
 
-// RemoveTarget removes the target written as written. It's refused while
-// any node uses it.
+// RemoveTarget removes the target written as written. Its idle runners are
+// retired on every node, and a busy one finishes its job: the Hub deletes
+// what's left there as each ends.
 func (o *Ops) RemoveTarget(ctx context.Context, from node.Origin, written string) (TargetChange, error) {
 	o.changing.Lock()
 	defer o.changing.Unlock()
@@ -265,31 +266,6 @@ func (o *Ops) RemoveTarget(ctx context.Context, from node.Origin, written string
 		return TargetChange{}, err
 	}
 	return TargetChange{Target: targetOf(h, t), Changed: true}, nil
-}
-
-// SetDefaultTarget makes the target written as written the one new
-// nodes get.
-func (o *Ops) SetDefaultTarget(ctx context.Context, from node.Origin, written string) (TargetChange, error) {
-	o.changing.Lock()
-	defer o.changing.Unlock()
-	h, err := o.state(ctx)
-	if err != nil {
-		return TargetChange{}, err
-	}
-	t, err := findTarget(h, written)
-	if err != nil {
-		return TargetChange{}, err
-	}
-	changed, err := o.changeSettings(ctx, from, func(s *hubstore.Settings) error {
-		s.DefaultTarget = t.Key
-		return nil
-	})
-	if err != nil {
-		return TargetChange{}, err
-	}
-	c, err := o.targetChange(ctx, t.Key)
-	c.Changed = changed
-	return c, err
 }
 
 // targetChange returns the target key names, as it is now, changed.
@@ -420,7 +396,7 @@ func connection(h hubstore.Hub, account string) (hubstore.Connection, bool) {
 
 // targetOf returns t as target list shows it, without its group.
 func targetOf(h hubstore.Hub, t hubstore.Target) Target {
-	out := Target{Target: t.Key, Kind: Repository, Connection: t.Connection, Default: h.Settings.DefaultTarget == t.Key, Added: t.Added.UTC()}
+	out := Target{Target: t.Key, Kind: Repository, Connection: t.Connection, Added: t.Added.UTC()}
 	if t.GitHub.IsOrganization() {
 		out.Kind = Organization
 	}
@@ -433,7 +409,7 @@ func targetOf(h hubstore.Hub, t hubstore.Target) Target {
 	}
 	var platforms []string
 	for _, n := range h.Pool.Nodes {
-		if !n.Uses(t.Key) || !n.Removed.IsZero() {
+		if n.Excludes(t.Key) || !n.Removed.IsZero() {
 			continue
 		}
 		out.Nodes = append(out.Nodes, n.Name)
@@ -442,9 +418,10 @@ func targetOf(h hubstore.Hub, t hubstore.Target) Target {
 			out.RunsOn = append(out.RunsOn, fmt.Sprintf("runs-on: [%s, %s, %s]", h.Settings.PoolLabel, osName, arch))
 		}
 	}
-	// A desktop slot that registers in t offers its own line (ADR 0022).
+	// A desktop slot of a node that serves t offers its own line (ADR
+	// 0022).
 	for _, n := range h.Pool.Nodes {
-		if l := desktopRunsOn(h, n); l != "" && n.Removed.IsZero() && n.TargetOf(node.DesktopSlot) == t.Key && !slices.Contains(out.RunsOn, l) {
+		if l := desktopRunsOn(h, n); l != "" && n.Removed.IsZero() && !n.Excludes(t.Key) && !slices.Contains(out.RunsOn, l) {
 			out.RunsOn = append(out.RunsOn, l)
 		}
 	}

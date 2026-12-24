@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/meschoening/silkpool/internal/availability"
 	"github.com/meschoening/silkpool/internal/github"
 	"github.com/meschoening/silkpool/internal/node"
 	"github.com/meschoening/silkpool/internal/pool"
@@ -20,7 +22,7 @@ import (
 
 // migrations make the Hub's schema, one version each. A change to the
 // stored form adds one, and a golden file of the version it makes.
-var migrations = []store.Migration{createV1, addRefusedAt, addSlotTargets, addAuthorized, addAgentVersion, addSlotWaits, addRefusedTargets, addDesktopAccount}
+var migrations = []store.Migration{createV1, addRefusedAt, addSlotTargets, addAuthorized, addAgentVersion, addSlotWaits, addRefusedTargets, addDesktopAccount, addDrives, addAllowedDrives, shareTargets}
 
 // tooNew is what the operator can do about a database a newer Silkpool
 // wrote. The copy of the state folder made before upgrading is the
@@ -85,6 +87,141 @@ func addRefusedTargets(*sql.Tx) error { return nil }
 // one with them off has none, so the tables don't change.
 func addDesktopAccount(*sql.Tx) error { return nil }
 
+// addDrives makes version 9, whose nodes' mirrors can carry what their
+// exposure checks found on the drives other than the system drive, and
+// whose notices the kinds open-drive and readable-entry (ADR 0027,
+// #507). The bodies are JSON, and a mirror without them has found
+// nothing there, so the tables don't change.
+func addDrives(*sql.Tx) error { return nil }
+
+// addAllowedDrives makes version 10, whose nodes' mirrors can carry the drives the
+// operator allowed for jobs, and the drives the latest check listed,
+// and whose history can carry allowing and blocking a drive, with the
+// refusals drives-not-local, no-drives, drives-unlisted, no-such-drive
+// and system-drive (ADR 0027, #512), and whose nodes' slots the exposure
+// checks of one its node doesn't want (#508). The bodies are JSON, and a
+// node without them has allowed no drive and checked no such slot, so the
+// tables don't change.
+func addAllowedDrives(*sql.Tx) error { return nil }
+
+// shareTargets makes version 11, in which every node serves the Hub's
+// targets but those it excludes, in place of a target of its own and its
+// slots' (ADR 0028, #518). A node starts with every target of accounts
+// other than its own targets' excluded, so that upgrading mixes no
+// accounts by itself, and one that had no target excludes nothing. There's
+// no default target. A node's mirror becomes one that serves its targets
+// too (store.ShareTargets). Runner records can carry when their runner
+// began to listen, took a job, and was last refused deletion, nodes what
+// the Hub remembers of their slots, and targets the backoff of their
+// mints and that the operator removed them; and history excluding and
+// including a target. The older kinds of entry about targets stay.
+func shareTargets(tx *sql.Tx) error {
+	bodies := func(table string) ([]store.Row, error) {
+		rows, err := tx.Query(`SELECT key, body FROM ` + table + ` ORDER BY pos`)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []store.Row
+		for rows.Next() {
+			var r store.Row
+			if err := rows.Scan(&r.Key, &r.Body); err != nil {
+				return nil, err
+			}
+			out = append(out, r)
+		}
+		return out, rows.Err()
+	}
+	save := func(table, key string, fields map[string]json.RawMessage) error {
+		body, err := json.Marshal(fields)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE `+table+` SET body = ? WHERE key = ?`, string(body), key)
+		return err
+	}
+	settings, err := bodies("settings")
+	if err != nil {
+		return err
+	}
+	for _, r := range settings {
+		fields := map[string]json.RawMessage{}
+		if err := json.Unmarshal(r.Body, &fields); err != nil {
+			return fmt.Errorf("the settings: %w", err)
+		}
+		delete(fields, "default_target")
+		if err := save("settings", r.Key, fields); err != nil {
+			return err
+		}
+	}
+	targets, err := bodies("targets")
+	if err != nil {
+		return err
+	}
+	account := map[string]string{}
+	for _, r := range targets {
+		var t struct {
+			Connection string `json:"connection"`
+		}
+		if err := json.Unmarshal(r.Body, &t); err != nil {
+			return fmt.Errorf("the target %s: %w", r.Key, err)
+		}
+		account[r.Key] = t.Connection
+	}
+	nodes, err := bodies("nodes")
+	if err != nil {
+		return err
+	}
+	for _, r := range nodes {
+		fields := map[string]json.RawMessage{}
+		var was struct {
+			Target      string `json:"target"`
+			SlotTargets []struct {
+				Target string `json:"target"`
+			} `json:"slot_targets"`
+		}
+		if err := errors.Join(json.Unmarshal(r.Body, &fields), json.Unmarshal(r.Body, &was)); err != nil {
+			return fmt.Errorf("the node %s: %w", r.Key, err)
+		}
+		// Every target a node had belonged to one account, one of which the
+		// Hub held.
+		var own string
+		had := []string{was.Target}
+		for _, t := range was.SlotTargets {
+			had = append(had, t.Target)
+		}
+		for _, key := range had {
+			if a, held := account[key]; held && own == "" {
+				own = a
+			}
+		}
+		var excluded []string
+		for _, t := range targets {
+			if own != "" && !strings.EqualFold(account[t.Key], own) {
+				excluded = append(excluded, t.Key)
+			}
+		}
+		delete(fields, "target")
+		delete(fields, "slot_targets")
+		if len(excluded) > 0 {
+			b, err := json.Marshal(excluded)
+			if err != nil {
+				return err
+			}
+			fields["excluded"] = b
+		}
+		if mirror := fields["mirror"]; len(mirror) > 0 {
+			if fields["mirror"], err = store.ShareTargets(mirror); err != nil {
+				return fmt.Errorf("the node %s's report: %w", r.Key, err)
+			}
+		}
+		if err := save("nodes", r.Key, fields); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func createV1(tx *sql.Tx) error {
 	for _, name := range tableNames {
 		if _, err := tx.Exec(`CREATE TABLE ` + name + ` (key TEXT PRIMARY KEY, pos INTEGER NOT NULL, body TEXT NOT NULL) STRICT`); err != nil {
@@ -113,17 +250,16 @@ func createV1(tx *sql.Tx) error {
 const settingsKey = "hub"
 
 type storedSettings struct {
-	HubID         string          `json:"hub_id,omitempty"`
-	BaseURL       string          `json:"base_url,omitempty"`
-	Listener      storedListener  `json:"listener,omitzero"`
-	PoolLabel     string          `json:"pool_label,omitempty"`
-	DefaultTarget string          `json:"default_target,omitempty"`
-	KeepHistory   int             `json:"keep_history_days,omitempty"`
-	Alive         string          `json:"alive,omitempty"`
-	Operator      int64           `json:"operator,omitempty"`
-	Setup         string          `json:"setup,omitempty"`
-	SetupCode     storedSetupCode `json:"setup_code,omitzero"`
-	Connecting    storedAccount   `json:"connecting,omitzero"`
+	HubID       string          `json:"hub_id,omitempty"`
+	BaseURL     string          `json:"base_url,omitempty"`
+	Listener    storedListener  `json:"listener,omitzero"`
+	PoolLabel   string          `json:"pool_label,omitempty"`
+	KeepHistory int             `json:"keep_history_days,omitempty"`
+	Alive       string          `json:"alive,omitempty"`
+	Operator    int64           `json:"operator,omitempty"`
+	Setup       string          `json:"setup,omitempty"`
+	SetupCode   storedSetupCode `json:"setup_code,omitzero"`
+	Connecting  storedAccount   `json:"connecting,omitzero"`
 	// SignInsRefused holds when the Hub last wrote a refused sign-in for
 	// each GitHub login, for an hour after it.
 	SignInsRefused map[string]string `json:"sign_ins_refused,omitempty"`
@@ -169,6 +305,13 @@ type storedTarget struct {
 	// Refused is when it became a refused target, and RefusedFor why.
 	Refused    string `json:"refused,omitempty"`
 	RefusedFor string `json:"refused_for,omitempty"`
+	// Removed reports a target the operator removed that still holds a
+	// runner's registration (Hub.Dropped).
+	Removed bool `json:"removed,omitempty"`
+	// MintsFailed counts the mints that failed there since one last
+	// succeeded, and MintAt is when the Hub next tries.
+	MintsFailed int    `json:"mints_failed,omitempty"`
+	MintAt      string `json:"mint_at,omitempty"`
 }
 
 // storedVersion is a target's runner version: the release, and the
@@ -181,8 +324,9 @@ type storedVersion struct {
 type storedNode struct {
 	Name         string         `json:"name"`
 	Key          string         `json:"key,omitempty"`
-	Target       string         `json:"target,omitempty"`
-	SlotTargets  []storedSlots  `json:"slot_targets,omitempty"`
+	Excluded     []string       `json:"excluded,omitempty"`
+	OneTarget    bool           `json:"one_target,omitempty"`
+	Slots        []storedSlot   `json:"slots,omitempty"`
 	Labels       []string       `json:"labels,omitempty"`
 	Connected    bool           `json:"connected,omitempty"`
 	ConnectedAt  string         `json:"connected_at,omitempty"`
@@ -201,6 +345,16 @@ type storedNode struct {
 	Mismatch     *storedRefusal `json:"mismatch,omitempty"`
 	WrongKey     string         `json:"wrong_key,omitempty"`
 	KeyInUse     string         `json:"key_in_use,omitempty"`
+}
+
+// storedSlot is what the Hub remembers of a node's slot
+// (registration.Slot).
+type storedSlot struct {
+	Slot     int    `json:"slot"`
+	Listened string `json:"listened,omitempty"`
+	Failed   bool   `json:"failed,omitempty"`
+	Wanted   bool   `json:"wanted,omitempty"`
+	Since    string `json:"since,omitempty"`
 }
 
 // storedRefusal is why the Hub refused a node's connection: its kind,
@@ -274,6 +428,9 @@ type storedRecord struct {
 	Relay         bool   `json:"relay,omitempty"`
 	Attempts      int    `json:"attempts,omitempty"`
 	RetryAt       string `json:"retry_at,omitempty"`
+	// When its node's reports first showed it listening, and holding a job.
+	ListeningSince string `json:"listening_since,omitempty"`
+	JobSince       string `json:"job_since,omitempty"`
 	// The backstop for a stranded job (ADR 0024): whether its node's
 	// report has listed it, when one showed it gone, whether GitHub refused its latest DELETE, how far
 	// the Hub is with the job, the job's run and ID, and its failed
@@ -281,6 +438,7 @@ type storedRecord struct {
 	Hosted    bool      `json:"hosted,omitempty"`
 	GoneAt    string    `json:"gone_at,omitempty"`
 	Refused   bool      `json:"refused,omitempty"`
+	RefusedAt string    `json:"refused_at,omitempty"`
 	Stranding string    `json:"stranding,omitempty"`
 	Run       store.Run `json:"run,omitzero"`
 	Job       int64     `json:"job,omitempty"`
@@ -360,17 +518,16 @@ func rows(h Hub) (map[string][]store.Row, error) {
 	t := map[string][]store.Row{}
 	s := h.Settings
 	settings := storedSettings{
-		HubID:         s.HubID,
-		BaseURL:       s.BaseURL,
-		Listener:      storedListener{Mode: code(&e, listenerModes, s.Listener.Mode), Address: s.Listener.Address},
-		PoolLabel:     s.PoolLabel,
-		DefaultTarget: h.Pool.DefaultTarget,
-		KeepHistory:   h.Pool.KeepHistory,
-		Alive:         store.Stamp(h.Pool.Alive),
-		Operator:      s.Operator,
-		Setup:         code(&e, steps, s.Setup),
-		SetupCode:     storedSetupCode{Hash: hash(s.SetupCode.Hash), Expires: store.Stamp(s.SetupCode.Expires), Reassign: s.SetupCode.Reassign},
-		Connecting:    storedAccount{Kind: code(&e, accountKinds, s.Connecting.Kind), Login: s.Connecting.Login},
+		HubID:       s.HubID,
+		BaseURL:     s.BaseURL,
+		Listener:    storedListener{Mode: code(&e, listenerModes, s.Listener.Mode), Address: s.Listener.Address},
+		PoolLabel:   s.PoolLabel,
+		KeepHistory: h.Pool.KeepHistory,
+		Alive:       store.Stamp(h.Pool.Alive),
+		Operator:    s.Operator,
+		Setup:       code(&e, steps, s.Setup),
+		SetupCode:   storedSetupCode{Hash: hash(s.SetupCode.Hash), Expires: store.Stamp(s.SetupCode.Expires), Reassign: s.SetupCode.Reassign},
+		Connecting:  storedAccount{Kind: code(&e, accountKinds, s.Connecting.Kind), Login: s.Connecting.Login},
 	}
 	for login, at := range h.Pool.SignInsRefused {
 		if settings.SignInsRefused == nil {
@@ -385,7 +542,7 @@ func rows(h Hub) (map[string][]store.Row, error) {
 			ClientID: c.ClientID, KeyFile: c.KeyFile, SecretFile: c.SecretFile, Authorized: c.Authorized,
 		}))
 	}
-	for _, target := range h.Targets {
+	for i, target := range slices.Concat(h.Targets, h.Dropped) {
 		g := target.GitHub
 		v := h.Versions.Targets[target.Key].Version
 		version := storedVersion{Version: v.Version}
@@ -395,11 +552,12 @@ func rows(h Hub) (map[string][]store.Row, error) {
 				version.SHA256[string(p)] = sum
 			}
 		}
-		pt := h.Pool.Targets[target.Key]
+		pt, mint := h.Pool.Targets[target.Key], h.Records.Mints[target.Key]
 		t["targets"] = append(t["targets"], e.row(target.Key, storedTarget{
 			Connection: target.Connection, Owner: g.Owner, Repo: g.Repo, RepoID: g.RepoID, Group: g.Group,
 			Added: store.Stamp(target.Added), Version: version, Lost: store.Stamp(pt.Lost),
 			Refused: store.Stamp(pt.Refused), RefusedFor: code(&e, refusals, pt.RefusedFor),
+			Removed: i >= len(h.Targets), MintsFailed: mint.Failed, MintAt: store.Stamp(mint.RetryAt),
 		}))
 	}
 	for _, n := range h.Pool.Nodes {
@@ -407,8 +565,14 @@ func rows(h Hub) (map[string][]store.Row, error) {
 		e.fail(err)
 		remove, err := store.FromRemove(n.Remove)
 		e.fail(err)
+		var slots []storedSlot
+		for slot := 1; slot <= availability.MaxSlotLimit; slot++ {
+			if s, ok := h.Records.Slots[registration.SlotKey{Node: n.ID, Slot: slot}]; ok {
+				slots = append(slots, storedSlot{Slot: slot, Listened: s.Listened, Failed: s.Failed, Wanted: s.Wanted, Since: store.Stamp(s.Since)})
+			}
+		}
 		t["nodes"] = append(t["nodes"], e.row(n.ID, storedNode{
-			Name: n.Name, Key: n.Key, Target: n.Target, SlotTargets: fromSlotTargets(n.SlotTargets), Labels: h.Labels[n.ID],
+			Name: n.Name, Key: n.Key, Excluded: n.Excluded, OneTarget: n.OneTarget, Slots: slots, Labels: h.Labels[n.ID],
 			Connected: n.Connected, ConnectedAt: store.Stamp(n.ConnectedAt), Dropped: n.Dropped, Seen: store.Stamp(n.Seen),
 			Platform: string(n.Platform), Mirror: mirror,
 			Sent: n.Sent, NotConfirmed: n.NotConfirmed, Stored: n.Stored,
@@ -425,7 +589,8 @@ func rows(h Hub) (map[string][]store.Row, error) {
 			Node: r.Node, Slot: r.Slot, Target: r.Target, Desktop: r.Desktop, ID: r.ID, Phase: code(&e, recordPhases, r.Phase),
 			Lost: r.Lost, TargetRefused: r.TargetRefused, Revive: code(&e, revivePhases, r.Revive), Retiring: r.Retiring, Deleting: r.Deleting, Relay: r.Relay,
 			Attempts: r.Attempts, RetryAt: store.Stamp(r.RetryAt),
-			Hosted: r.Hosted, GoneAt: store.Stamp(r.GoneAt), Refused: r.Refused, Stranding: code(&e, strandings, r.Stranding),
+			ListeningSince: store.Stamp(r.ListeningSince), JobSince: store.Stamp(r.JobSince),
+			Hosted: r.Hosted, GoneAt: store.Stamp(r.GoneAt), Refused: r.Refused, RefusedAt: store.Stamp(r.RefusedAt), Stranding: code(&e, strandings, r.Stranding),
 			Run: store.Run(r.Run), Job: r.Job, Checks: r.Checks, CheckAt: store.Stamp(r.CheckAt),
 		}))
 	}
@@ -510,28 +675,6 @@ type storedEntry struct {
 	kind string
 }
 
-// storedSlots is a pool.SlotTarget's stored form, its slots by number.
-type storedSlots struct {
-	Slots  []int  `json:"slots"`
-	Target string `json:"target"`
-}
-
-func fromSlotTargets(ts []pool.SlotTarget) []storedSlots {
-	var out []storedSlots
-	for _, t := range ts {
-		out = append(out, storedSlots{Slots: t.Slots.Numbers(), Target: t.Target})
-	}
-	return out
-}
-
-func toSlotTargets(ts []storedSlots) []pool.SlotTarget {
-	var out []pool.SlotTarget
-	for _, t := range ts {
-		out = append(out, pool.SlotTarget{Slots: node.SlotsOf(t.Slots...), Target: t.Target})
-	}
-	return out
-}
-
 // storedHubHappening is the stored form of what an entry the Hub writes
 // records: its kind, and the fields of that kind.
 type storedHubHappening struct {
@@ -591,6 +734,8 @@ const (
 	addedTarget          = "added-target"
 	removedTarget        = "removed-target"
 	renamed              = "renamed"
+	excludedTarget       = "excluded-target"
+	includedTarget       = "included-target"
 	retargeted           = "retargeted"
 	labelsChanged        = "labels-changed"
 	poolLabelChanged     = "pool-label-changed"
@@ -657,6 +802,10 @@ func (e *encoder) hubHappening(what any) storedHubHappening {
 		return storedHubHappening{Kind: removedTarget, Target: h.Target}
 	case pool.Renamed:
 		return storedHubHappening{Kind: renamed, From: h.From, To: h.To}
+	case pool.ExcludedTarget:
+		return storedHubHappening{Kind: excludedTarget, Target: h.Target}
+	case pool.IncludedTarget:
+		return storedHubHappening{Kind: includedTarget, Target: h.Target}
 	case pool.Retargeted:
 		return storedHubHappening{Kind: retargeted, From: h.From, To: h.To, Slots: h.Slots.Numbers()}
 	case pool.LabelsChanged:
@@ -766,6 +915,10 @@ func (s storedHubHappening) toHappening() (any, error) {
 		return pool.RemovedTarget{Target: s.Target}, nil
 	case renamed:
 		return pool.Renamed{From: s.From, To: s.To}, nil
+	case excludedTarget:
+		return pool.ExcludedTarget{Target: s.Target}, nil
+	case includedTarget:
+		return pool.IncludedTarget{Target: s.Target}, nil
 	case retargeted:
 		return pool.Retargeted{From: s.From, To: s.To, Slots: node.SlotsOf(s.Slots...)}, nil
 	case labelsChanged:
@@ -846,17 +999,16 @@ func load(db *store.DB) (Hub, error) {
 		var s storedSettings
 		read("settings", r, &s)
 		h.Settings = Settings{
-			HubID:         s.HubID,
-			BaseURL:       s.BaseURL,
-			Listener:      Listener{Mode: value(d, "settings", r.Key, listenerModes, s.Listener.Mode), Address: s.Listener.Address},
-			PoolLabel:     s.PoolLabel,
-			DefaultTarget: s.DefaultTarget,
-			Operator:      s.Operator,
-			Setup:         value(d, "settings", r.Key, steps, s.Setup),
-			SetupCode:     SetupCode{Hash: d.hash("settings", r.Key, s.SetupCode.Hash), Expires: d.time("settings", r.Key, s.SetupCode.Expires), Reassign: s.SetupCode.Reassign},
-			Connecting:    Account{Kind: value(d, "settings", r.Key, accountKinds, s.Connecting.Kind), Login: s.Connecting.Login},
+			HubID:      s.HubID,
+			BaseURL:    s.BaseURL,
+			Listener:   Listener{Mode: value(d, "settings", r.Key, listenerModes, s.Listener.Mode), Address: s.Listener.Address},
+			PoolLabel:  s.PoolLabel,
+			Operator:   s.Operator,
+			Setup:      value(d, "settings", r.Key, steps, s.Setup),
+			SetupCode:  SetupCode{Hash: d.hash("settings", r.Key, s.SetupCode.Hash), Expires: d.time("settings", r.Key, s.SetupCode.Expires), Reassign: s.SetupCode.Reassign},
+			Connecting: Account{Kind: value(d, "settings", r.Key, accountKinds, s.Connecting.Kind), Login: s.Connecting.Login},
 		}
-		h.Pool.DefaultTarget, h.Pool.KeepHistory = s.DefaultTarget, s.KeepHistory
+		h.Pool.KeepHistory = s.KeepHistory
 		h.Pool.Alive = d.time("settings", r.Key, s.Alive)
 		for login, at := range s.SignInsRefused {
 			if h.Pool.SignInsRefused == nil {
@@ -887,11 +1039,23 @@ func load(db *store.DB) (Hub, error) {
 	for _, r := range tables["targets"] {
 		var s storedTarget
 		read("targets", r, &s)
-		h.Targets = append(h.Targets, Target{
+		target := Target{
 			Key: r.Key, Connection: s.Connection,
 			GitHub: github.Target{Owner: s.Owner, Repo: s.Repo, RepoID: s.RepoID, Group: s.Group},
 			Added:  d.time("targets", r.Key, s.Added),
-		})
+		}
+		if s.Removed {
+			h.Dropped = append(h.Dropped, target)
+			continue
+		}
+		h.Targets = append(h.Targets, target)
+		h.Pool.Order = append(h.Pool.Order, r.Key)
+		if s.MintsFailed > 0 {
+			if h.Records.Mints == nil {
+				h.Records.Mints = map[string]registration.Backoff{}
+			}
+			h.Records.Mints[r.Key] = registration.Backoff{Failed: s.MintsFailed, RetryAt: d.time("targets", r.Key, s.MintAt)}
+		}
 		if h.Versions.Targets == nil {
 			h.Versions.Targets = map[string]runnerapp.Target{}
 		}
@@ -906,7 +1070,6 @@ func load(db *store.DB) (Hub, error) {
 		if h.Pool.Targets == nil {
 			h.Pool.Targets = map[string]pool.Target{}
 		}
-		target := h.Targets[len(h.Targets)-1]
 		var list []string
 		for _, c := range h.Connections {
 			if c.Account == s.Connection {
@@ -935,7 +1098,7 @@ func load(db *store.DB) (Hub, error) {
 			d.fail("nodes", r.Key, err)
 		}
 		n := pool.Node{
-			ID: r.Key, Name: s.Name, Key: s.Key, Target: s.Target, SlotTargets: toSlotTargets(s.SlotTargets),
+			ID: r.Key, Name: s.Name, Key: s.Key, Excluded: s.Excluded, OneTarget: s.OneTarget,
 			Connected: s.Connected, ConnectedAt: d.time("nodes", r.Key, s.ConnectedAt), Dropped: s.Dropped,
 			Seen: d.time("nodes", r.Key, s.Seen), Platform: runnerapp.Platform(s.Platform), Mirror: mirror,
 			Sent: s.Sent, NotConfirmed: s.NotConfirmed, Stored: s.Stored,
@@ -947,6 +1110,12 @@ func load(db *store.DB) (Hub, error) {
 			n.Replaced = append(n.Replaced, d.time("nodes", r.Key, at))
 		}
 		h.Pool.Nodes = append(h.Pool.Nodes, n)
+		for _, slot := range s.Slots {
+			if h.Records.Slots == nil {
+				h.Records.Slots = map[registration.SlotKey]registration.Slot{}
+			}
+			h.Records.Slots[registration.SlotKey{Node: r.Key, Slot: slot.Slot}] = registration.Slot{Listened: slot.Listened, Failed: slot.Failed, Wanted: slot.Wanted, Since: d.time("nodes", r.Key, slot.Since)}
+		}
 		if len(s.Labels) > 0 {
 			if h.Labels == nil {
 				h.Labels = map[string][]string{}
@@ -969,6 +1138,7 @@ func load(db *store.DB) (Hub, error) {
 			Phase: value(d, "runners", r.Key, recordPhases, s.Phase),
 			Lost:  s.Lost, TargetRefused: s.TargetRefused, Revive: value(d, "runners", r.Key, revivePhases, s.Revive), Retiring: s.Retiring, Deleting: s.Deleting, Relay: s.Relay,
 			Attempts: s.Attempts, RetryAt: d.time("runners", r.Key, s.RetryAt),
+			ListeningSince: d.time("runners", r.Key, s.ListeningSince), JobSince: d.time("runners", r.Key, s.JobSince), RefusedAt: d.time("runners", r.Key, s.RefusedAt),
 			Hosted: s.Hosted, GoneAt: d.time("runners", r.Key, s.GoneAt), Refused: s.Refused,
 			Stranding: value(d, "runners", r.Key, strandings, s.Stranding),
 			Run:       node.Run(s.Run), Job: s.Job, Checks: s.Checks, CheckAt: d.time("runners", r.Key, s.CheckAt),

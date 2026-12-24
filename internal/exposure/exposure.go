@@ -7,13 +7,16 @@
 //
 //   - The read check probes, as the account, what no job may see: what's
 //     outside the OS folders at the top of the file system, each home in
-//     /Users, each volume in /Volumes but macOS's own system volumes
-//     (SystemVolume), and Silkpool's own folders (View).
+//     /Users, each folder in /Volumes that nothing is mounted at, and
+//     Silkpool's own folders (View). What it finds closes every slot.
+//   - The drive check looks, as the account, at each attached drive, and
+//     blocks those it can. What it finds is shown in notices, and closes
+//     nothing (Drive, ADR 0027).
 //   - The survey walks the places on the Mac's writable volumes, as the
 //     account, for the folders it can create entries in: the shared
 //     places, which the sweep empties of what the account owns, and which
 //     the check flags in the folders of the OS's software (Changes).
-//   - Run is the helper that does both as the account, in a launchd job
+//   - Run is the helper that does these as the account, in a launchd job
 //     the agent starts; the agent reads its Report.
 //
 // This file and the report's are portable, so the default lane tests them
@@ -45,13 +48,14 @@ var OSFolders = []string{
 // folder every account shares, and the file that names /Users in Finder.
 var sharedUsers = []string{".localized", "Shared"}
 
-// An Entry is a name in a folder, whether it's a symbolic link, and, in
-// /Volumes, whether it's where one of macOS's own volumes that hold no
-// account's files is mounted (SystemVolume).
+// An Entry is a name in a folder, whether it's a symbolic link, whether
+// another volume is mounted there, and, on a drive (Drive.Way), its
+// owner's UID, as root sees it.
 type Entry struct {
-	Name   string
-	Link   bool
-	System bool
+	Name    string
+	Link    bool
+	Mounted bool
+	Owner   int
 }
 
 // A View is what the agent reads, as root, of the folders whose entries
@@ -62,15 +66,16 @@ type View struct {
 
 // Probes returns the paths the read check probes, sorted: each entry at
 // the top of the file system outside the OS folders, each home in /Users,
-// each volume in /Volumes, which is a data volume however it's mounted,
-// but macOS's own that hold no account's files, and private, Silkpool's
-// own folders. A link counts for nothing: it leads to an OS folder, which
-// every account may read, or to something probed on its own.
+// each folder in /Volumes, and private, Silkpool's own folders. A link
+// counts for nothing: it leads to an OS folder, which every account may
+// read, or to something probed on its own. Nor does what a volume is
+// mounted at, wherever that is: it's an attached drive, which closes no
+// slot (Attached, ADR 0027), macOS's own, or a network share.
 func (v View) Probes(private ...string) []string {
 	paths := slices.Clone(private)
 	add := func(dir string, entries []Entry, skip []string) {
 		for _, e := range entries {
-			if !e.Link && !e.System && !slices.Contains(skip, e.Name) {
+			if !e.Link && !e.Mounted && !slices.Contains(skip, e.Name) {
 				paths = append(paths, path.Join(dir, e.Name))
 			}
 		}

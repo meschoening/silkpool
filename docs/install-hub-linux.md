@@ -54,7 +54,7 @@ GitHub's form names the Hub's App `Silkpool <organization>` for an organization.
 
 If GitHub says "we didn't find a manifest for your app" after you press **Create on GitHub**, typically once it has asked you to confirm access with a passkey or your password, go back to the Hub's setup page, which keeps your place, and press **Create on GitHub** again. [Adding another GitHub connection](#another-github-connection) sends the same form to GitHub, so if it says the same there, go back to Settings and add the connection again.
 
-Setup's last step adds the Hub's first **target**: the repository, or the organization's runner group, where its nodes' runners register. It becomes the Hub's default target, which each node that enrolls after that starts with, so finish setup before you enroll them. A node that enrolled before has no target, and can't resume until you choose one for it.
+Setup's last step adds the Hub's first **target**: the repository, or the organization's runner group, where its nodes' runners register. Every node serves it, and every target you add later on the dashboard's **Targets** page or with `sudo silkpool-hub target add <target>`: a free slot takes the oldest waiting job, whichever target it's in. A node enrolled before the Hub has a target runs no jobs until it has one, with nothing more to set.
 
 **Organization targets:** an organization connection's targets are its runner groups, never one of its repositories. A group's runners take jobs from the repositories the group serves on GitHub, as its **Repository access** sets it, whichever repositories you install the App on. The installation decides only whose jobs the Hub reads for [Jobs waiting for the pool](#jobs-waiting-for-the-pool): the private repositories that both the installation includes and the group serves. So install the App on all repositories, or at least on every one whose waiting jobs you want to see. To keep the runners to one repository, limit the group on GitHub: in the organization's **Settings**, choose **Actions**, then **Runner groups** and the group, and set **Repository access** to **Selected repositories**, with only that one.
 
@@ -164,11 +164,27 @@ The Hub keeps 90 days of history by default. The dashboard's **Activity** page l
 
 ## Another GitHub connection
 
-Each GitHub connection is a private GitHub App, which can be installed only on the account that owns it. So to serve both your personal repositories and an organization's runner group, or two organizations, the Hub needs a connection for each. On the dashboard's Settings page, choose **Add a GitHub connection…**, then your personal account or the organization. GitHub creates the new App from the Hub's form, with the name [setup describes](#set-it-up), which you can change on that form too, and the Hub lists it until you install it with **Install on GitHub**. Then add its target. You keep signing in through the App setup made. A Hub holds one personal connection, and one connection per organization.
+Each GitHub connection is a private GitHub App, which can be installed only on the account that owns it. So to serve both your personal repositories and an organization's runner group, or two organizations, the Hub needs a connection for each. On the dashboard's Settings page, choose **Add a GitHub connection…**, then your personal account or the organization. GitHub creates the new App from the Hub's form, with the name [setup describes](#set-it-up), which you can change on that form too, and the Hub lists it until you install it with **Install on GitHub**. Then add its targets, which every node serves at once ([Which targets a node serves](#which-targets-a-node-serves)). You keep signing in through the App setup made. A Hub holds one personal connection, and one connection per organization.
+
+## Which targets a node serves
+
+Every node serves every target the Hub has, whichever GitHub account it belongs to. To keep a target's jobs off a node, exclude it there, on the node's dashboard page or with the Hub's CLI:
+
+```sh
+sudo silkpool-hub node exclude <node> <target>
+sudo silkpool-hub node include <node> <target>     # serve it again
+sudo silkpool-hub node list                        # which targets each node serves
+```
+
+**Serving several accounts on one node has a risk.** The slots on a machine run as one account, so nothing keeps their jobs apart: a job of one GitHub account can read or change what another's keep on that node, which is their cache, the files of a running job, and its runner's credentials. That includes a compromised dependency in either one's code. To keep two accounts apart, exclude the one's targets on the nodes that serve the other, and do the same for each target you add later, since a new target reaches every node.
+
+Excluding a target retires the node's idle runners there, and a running job finishes. `sudo silkpool-hub target remove <target>` takes a target off every node the same way.
+
+An idle slot listens where it last ran a job, and moves to another target when a job waits there that no other runner is about to take, within about a minute of GitHub queuing it. If GitHub doesn't give a job to the runner that's there for it within 2 minutes, younger jobs go first. The Hub's log names each move; history doesn't.
 
 ## Authorized users
 
-A node runs only authorized GitHub users' jobs. A job runs only if all of these are on the list of its target's GitHub connection: its actor, the user who started it or re-ran it, and, for a pull request's event, the pull request's author. Otherwise the slot ends it before any of its steps, `if: always()` ones included. GitHub marks it failed, and Activity names who wasn't listed. Each GitHub connection has a list of its own, and it starts as its owner: your login for your personal account, and the login you sign in with for an organization. So on your own, you configure nothing. Bots run only if they're listed: add `dependabot[bot]` to run Dependabot's jobs, or `github-actions[bot]` for those a workflow's token starts.
+A node runs only authorized GitHub users' jobs. A job runs only if all of these are on the list of the GitHub connection its repository belongs to: its actor, the user who started it or re-ran it, and, for a pull request's event, the pull request's author. Otherwise the slot ends it before any of its steps, `if: always()` ones included. GitHub marks it failed, and Activity names who wasn't listed. Each GitHub connection has a list of its own, and it starts as its owner: your login for your personal account, and the login you sign in with for an organization. So on your own, you configure nothing. Bots run only if they're listed: add `dependabot[bot]` to run Dependabot's jobs, or `github-actions[bot]` for those a workflow's token starts.
 
 Change it from the dashboard's Settings page, beside each connection, or with the Hub's CLI:
 
@@ -180,9 +196,9 @@ sudo silkpool-hub authorized remove --connection my-org ana
 
 `--connection` can be left out while the Hub has one connection. A list can't be emptied. A change reaches each node's next job, even on a runner that's already waiting for one. A job already running finishes.
 
-It's a check of who started a job, not of what the job runs. It doesn't defend against a compromised dependency or action in a listed user's own code, or against a listed user's stolen token. Every slot of a node runs as one account, so a listed user's compromised job can weaken the check for that node's other runners. GitHub gives the check logins, not account IDs, so a listed user who renames their account should be listed again under the new name, and their old login removed.
+It's a check of who started a job, not of what the job runs. It doesn't defend against a compromised dependency or action in a listed user's own code, or against a listed user's stolen token. Every slot of a node runs as one account, so a listed user's compromised job can weaken the check for that node's other runners, and on a node that serves two accounts, someone listed for one can reach the other's files. GitHub gives the check logins, not account IDs, so a listed user who renames their account should be listed again under the new name, and their old login removed.
 
-Upgrade the Hub before its nodes. A node takes no jobs while its Hub sends it no list, and an upgraded Hub gives no runners to a node whose Silkpool is older than the list.
+Upgrade the Hub before its nodes. An upgraded Hub gives no runners to a node whose Silkpool is too old to serve several targets, and a node that's newer than its Hub takes none: each shows "Agent and Hub versions don't match" and says which to upgrade.
 
 ## Jobs waiting for the pool
 
@@ -200,18 +216,33 @@ acme/app · CI · build-windows
   On GitHub  https://github.com/acme/app/actions/runs/12/job/13
 ```
 
-Each job lists the nodes that could take it: those with a slot, within their slot limit, that uses its target, and whose runners carry every label it asks for, each with its intent, its state and whether it's connected. A job no node could take says so. GitHub doesn't say which runner group a waiting job asked for, so a job in an organization's repository is listed under each of the Hub's targets whose group serves that repository, with each one's nodes, even when its `runs-on` names a `group`. The dashboard's **Targets** page shows the same list above the targets, and keeps it up to date while it's open.
+Each job lists the nodes that could take it: those that serve its target, and have a slot, within their slot limit, whose runners carry every label it asks for, each with its intent, its state and whether it's connected. A job no node could take says so. GitHub doesn't say which runner group a waiting job asked for, so a job in an organization's repository is listed under each of the Hub's targets whose group serves that repository, with each one's nodes, even when its `runs-on` names a `group`. The dashboard's **Targets** page shows the same list above the targets, and keeps it up to date while it's open.
 
 - **How fresh it is:** the Hub reads each GitHub connection's targets every 30 seconds, so a job shows within a minute of GitHub queuing it. It reads through the Actions permission your App already has, at a cost of a couple of GitHub API requests per repository and one per workflow run that's under way. It keeps those reads within a quarter of the connection's hourly limit, so an organization target that serves many repositories is read less often. A lost or refused target isn't read ([A target that turns public](everyday-use.md#a-target-that-turns-public)).
 - **What counts as waiting:** a job GitHub holds queued for a runner. A job waiting for an environment's approval isn't listed until it's approved.
 - **When a read fails,** such as while GitHub's rate limit is spent, the list keeps what the last read found, and says which target the Hub couldn't read, when, and why.
 - **Nothing is kept:** the jobs aren't written to the Hub's history, and a restarted Hub reads them again.
 
+### Jobs no node can take
+
+When a job has waited at least 5 minutes and no node can take it now, the Hub says so and why, such as when the only node for it is stuck. It says so in amber at the top of the dashboard's **Nodes** page and on the job on the **Targets** page, and on the job's `Stuck` line in `sudo silkpool-hub jobs`. On **Nodes**, one repository's jobs that wait for the same reason share a line, which leads to **Targets**:
+
+> 1 job in acme/app is waiting, and no node can take it. win-vm is Degraded: Slot can't start. Queued 21 min ago.
+
+It says so when no node matches the job, or when at least one node that could take it is stuck and none of the others can take it or may still be starting. Each node counts by its slots that could take the job, whatever its other slots do:
+
+- **It can take the job** if it's On duty and connected, and at least one of those slots isn't Degraded, even while that slot is busy, starting or waiting.
+- **It's stuck** if it's On duty and connected, and every one of those slots is Degraded.
+- **A node that's On duty and not connected may be starting,** such as a VM you start on demand, until it was last seen at least 15 minutes ago and the job has waited at least 15 minutes. From then on, it's stuck. While it may be starting, the Hub doesn't warn, even if another node is stuck.
+- **A paused node, or one that has never reported,** counts as neither. A job only paused nodes could take gets no warning.
+
+A job listed under several targets is judged once, across the nodes of them all, and counts as one job. The warning can't be dismissed: it clears once a node can take the job or the job is gone. Like the waiting jobs, it isn't written to the Hub's history, and nothing is sent out. A script can read it from [`jobs --watch --json`](#wake-a-node-from-a-script).
+
 ### Wake a node from a script
 
 The Hub never runs anything to wake a node: that's for a script of yours. `sudo silkpool-hub jobs --watch --json` prints the whole list as one line of JSON, and again each time it changes, until you stop it. Each line has:
 
-- `jobs`: each waiting job, oldest first, with its `target`, `repository`, `workflow`, `run`, `id`, `name`, `runs_on` labels, when it was `queued`, its `url`, and the `nodes` that could take it, each with its `name`, `intent`, `state` and whether it's `connected`;
+- `jobs`: each waiting job, oldest first, with its `target`, `repository`, `workflow`, `run`, `id`, `name`, `runs_on` labels, when it was `queued`, its `url`, and the `nodes` that could take it, each with its `name`, `intent`, `state` and whether it's `connected`. A job no node can take, by the rules in [Jobs no node can take](#jobs-no-node-can-take), also has `stuck`, which other jobs don't. Its `reason` is `no-node` if no node matches the job, or `stuck-nodes`, with the stuck `nodes`: each has its `name`, and the `failure` that keeps its slot from getting a runner, or when it was last `seen` if it isn't connected;
 - `targets`: when the Hub last `read` each target, and `failed` with `failed_at` when its last read failed, or `lost` for a lost target, or `refused` for a refused one;
 - `pool_label`.
 
@@ -246,6 +277,8 @@ sudo systemctl start silkpool-hub
 ```
 
 The Hub can't go back a version, so that copy is the way back. Restoring it loses everything since, and works only until you upgrade a node.
+
+From a version where each node or slot had a target of its own, every node comes to serve all the targets of its account, whatever its slots were set to. Targets of other accounts start excluded on it, so an upgrade never mixes two accounts: include them to share it. The Hub gives a node no runners until that node is upgraded too.
 
 Then run the install command of the newer release, with `--hub`:
 

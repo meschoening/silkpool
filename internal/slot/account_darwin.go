@@ -301,7 +301,7 @@ func (s *Slots) Account(ctx context.Context) (ServiceAccount, error) {
 	if !a.proven {
 		return ServiceAccount{}, fmt.Errorf("the service account %s isn't the one Silkpool made", s.Name)
 	}
-	return ServiceAccount{Name: s.Name, UID: a.uid, GID: a.gid}, nil
+	return ServiceAccount{Name: s.Name, UID: a.uid, GID: a.gid, GUID: a.guid}, nil
 }
 
 // accountIDs returns the service account's UID and GID, as Account

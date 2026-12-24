@@ -135,6 +135,10 @@ type Node struct {
 	// Locked reports that the node can't be sent a command now, so its
 	// controls are disabled.
 	Locked bool
+	// AtNode reports a surface that's the node's own, the tray, which
+	// may allow an open drive for jobs: Post + "/allow-drive". The Hub's
+	// dashboard can't (ADR 0027).
+	AtNode bool
 }
 
 // Glyph returns the glyph of the node's state as it's shown, or the

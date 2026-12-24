@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/meschoening/silkpool/internal/availability"
 	"github.com/meschoening/silkpool/internal/control"
-	"github.com/meschoening/silkpool/internal/node"
 	"github.com/meschoening/silkpool/internal/wording"
 )
 
@@ -127,7 +127,11 @@ func (s *session) printStatus(r read) {
 	fmt.Fprintf(out, "Slots   limit %d\n", n.Availability.SlotLimit)
 	rows := v.Rows()
 	if len(rows) == 0 {
-		fmt.Fprintln(out, "        No runners while paused.")
+		why := "No runners while paused."
+		if n.Availability.Intent == availability.OnDuty {
+			why = "No runners while it serves no target."
+		}
+		fmt.Fprintln(out, "        "+why)
 	}
 	for _, row := range rows {
 		main := row.Main
@@ -154,7 +158,7 @@ func (s *session) printStatus(r read) {
 	fmt.Fprintln(out)
 	s.autoResume(v)
 	s.line("Hub", v.Hub(st.Hub.URL))
-	s.line("Runs jobs for", target(r))
+	s.line("Runs jobs for", targets(r))
 	s.line("Agent", fmt.Sprintf("%s · revision %d", st.Version, n.Availability.Revision))
 }
 
@@ -175,29 +179,21 @@ func (s *session) notice(lines []string) {
 	}
 }
 
-// target names the node's target, from what it covers, then the target
-// of each set of slots with one of their own.
-func target(r read) string {
+// targets names the targets the node serves, as the Hub writes them, or
+// says why there are none.
+func targets(r read) string {
 	n := r.node
-	if n.Target == "" && n.Scope == (node.Scope{}) {
-		return "No target yet: choose one for this node in the Hub."
-	}
-	parts := []string{covered(n.Target, n.Scope)}
-	for _, t := range n.SlotTargets {
-		parts = append(parts, wording.Slots(t.Slots)+": "+covered(t.Target, t.Scope))
-	}
-	return strings.Join(parts, " · ")
-}
-
-// covered names a target from what it covers, or by its key.
-func covered(key string, scope node.Scope) string {
 	switch {
-	case scope.Repo != "":
-		return scope.Owner + "/" + scope.Repo
-	case scope.Owner != "":
-		return scope.Owner + "'s repositories"
+	case len(n.Targets) > 0:
+		names := make([]string, len(n.Targets))
+		for i, t := range n.Targets {
+			names[i] = wording.Quote(t.Key)
+		}
+		return strings.Join(names, " · ")
+	case len(n.Excluded) > 0:
+		return "None: it excludes every target. Include one for this node in the Hub."
 	}
-	return key
+	return "None yet: the Hub has no targets."
 }
 
 // sentences splits text into its sentences.

@@ -58,6 +58,14 @@ func onThread(account windows.Token, f func(*thread) error) error {
 	return <-done
 }
 
+// WithBackupPrivileges runs f with SeBackupPrivilege and
+// SeRestorePrivilege enabled, if the process holds them, on a thread of
+// its own alone, so nothing else in the process gets past a DACL
+// meanwhile.
+func WithBackupPrivileges(f func() error) error {
+	return onThread(0, func(*thread) error { return f() })
+}
+
 func act(account windows.Token, f func(*thread) error) (err error) {
 	if err := windows.ImpersonateSelf(windows.SecurityImpersonation); err != nil {
 		return fmt.Errorf("acting as itself on a thread of its own: %w", err)
@@ -329,13 +337,18 @@ func ownerOf(h windows.Handle) (*windows.SID, error) {
 	return o.Copy()
 }
 
-// gone reports whether err says a name is missing, is being deleted, or
-// is no longer a folder where one was asked for.
+// gone reports whether err says a name is missing, is being deleted, is
+// no longer a folder where one was asked for, or is on a volume that's
+// no longer there.
 func gone(err error) bool {
 	return isAny(err,
 		windows.ERROR_FILE_NOT_FOUND, windows.ERROR_PATH_NOT_FOUND, windows.ERROR_DIRECTORY, windows.ERROR_INVALID_NAME,
 		windows.STATUS_OBJECT_NAME_NOT_FOUND, windows.STATUS_OBJECT_PATH_NOT_FOUND, windows.STATUS_DELETE_PENDING,
-		windows.STATUS_NOT_A_DIRECTORY, windows.STATUS_OBJECT_NAME_INVALID)
+		windows.STATUS_NOT_A_DIRECTORY, windows.STATUS_OBJECT_NAME_INVALID,
+		// A drive ejected, or a disc taken out, since it was listed
+		// (ADR 0027).
+		windows.ERROR_NOT_READY, windows.ERROR_DEVICE_NOT_CONNECTED, windows.ERROR_DEV_NOT_EXIST, windows.ERROR_DEVICE_REMOVED,
+		windows.STATUS_DEVICE_REMOVED, windows.STATUS_NO_SUCH_DEVICE, windows.STATUS_NO_MEDIA_IN_DEVICE, windows.STATUS_DEVICE_NOT_CONNECTED, windows.STATUS_DEVICE_NOT_READY)
 }
 
 // denied reports whether err is access denied.

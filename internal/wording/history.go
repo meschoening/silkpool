@@ -101,7 +101,7 @@ func (c Clock) History(e pool.Entry, name string) HistoryLine {
 			l.Text += ": " + x.Reason.Error()
 		}
 	case pool.Enrollment:
-		l.Text = fmt.Sprintf("Enrolled as %s, with no target", x.Name)
+		l.Text = fmt.Sprintf("Enrolled as %s", x.Name)
 		if x.Target != "" {
 			l.Text = fmt.Sprintf("Enrolled as %s, with the target %s", x.Name, Quote(x.Target))
 		}
@@ -141,6 +141,10 @@ func (c Clock) History(e pool.Entry, name string) HistoryLine {
 		l.Text = "Removed the target " + Quote(x.Target)
 	case pool.Renamed:
 		l.Text = fmt.Sprintf("Renamed from %s to %s", x.From, x.To)
+	case pool.ExcludedTarget:
+		l.Text = "Excluded the target " + Quote(x.Target)
+	case pool.IncludedTarget:
+		l.Text = fmt.Sprintf("Included the target %s again", Quote(x.Target))
 	case pool.Retargeted:
 		whose := "Target"
 		if x.Slots != 0 {
@@ -227,6 +231,8 @@ func command(c node.AppliedCommand) string {
 		return "Containers turned off"
 	case availability.SetDesktop, availability.SetDesktopAuto, availability.ForgetDesktop:
 		return desktopCommand(x)
+	case availability.AllowDrive, availability.BlockDrive:
+		return driveCommand(x)
 	}
 	return fmt.Sprintf("Applied %T", c.Event)
 }
@@ -327,6 +333,10 @@ func notice(n node.Notice) (text, detail string) {
 		return fmt.Sprintf("Notice: a desktop job in slot %d left something for you to remove", n.Slot), strings.ReplaceAll(n.Detail, "\n", ", ")
 	case node.NoticeFullDiskAccess:
 		return "Notice: " + node.NoFullDiskAccess.String(), ""
+	case node.NoticeOpenDrive:
+		return "Notice: an open drive is attached", Sentence(n.Detail)
+	case node.NoticeReadableEntry:
+		return "Notice: jobs can read something on another drive", Sentence(n.Detail)
 	}
 	return "Notice: " + n.Kind.String(), Sentence(n.Detail)
 }

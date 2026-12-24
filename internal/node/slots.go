@@ -1,7 +1,6 @@
 package node
 
 import (
-	"errors"
 	"fmt"
 	"math/bits"
 	"strconv"
@@ -49,8 +48,7 @@ func (s SlotSet) Lowest() int {
 }
 
 // String writes s as the slots' numbers, with each run of two or more as
-// its first and last joined by a hyphen, such as "1-2, 5": the form
-// ParseSlots reads.
+// its first and last joined by a hyphen, such as "1-2, 5".
 func (s SlotSet) String() string {
 	var parts []string
 	numbers := s.Numbers()
@@ -67,66 +65,4 @@ func (s SlotSet) String() string {
 		i = j + 1
 	}
 	return strings.Join(parts, ", ")
-}
-
-// ErrSlots refuses slots written in a way ParseSlots doesn't read.
-var ErrSlots = errors.New("write slots as numbers and ranges, such as 2, 2-3 or 1,3")
-
-// ParseSlots reads slots written as numbers and ranges joined by commas,
-// such as "2", "2-3" or "1, 3-4", each from 1 to
-// availability.MaxSlotLimit. A range may be written with an en dash too.
-func ParseSlots(written string) (SlotSet, error) {
-	var s SlotSet
-	for part := range strings.SplitSeq(written, ",") {
-		part = strings.TrimSpace(strings.ReplaceAll(part, "–", "-"))
-		first, last, ranged := strings.Cut(part, "-")
-		lo, err := slotNumber(first)
-		if err != nil {
-			return 0, err
-		}
-		hi := lo
-		if ranged {
-			if hi, err = slotNumber(last); err != nil {
-				return 0, err
-			}
-		}
-		if hi < lo {
-			return 0, fmt.Errorf("%s runs backwards: %w", part, ErrSlots)
-		}
-		for n := lo; n <= hi; n++ {
-			s |= SlotsOf(n)
-		}
-	}
-	return s, nil
-}
-
-// slotNumber reads one slot number.
-func slotNumber(written string) (int, error) {
-	n, err := strconv.Atoi(strings.TrimSpace(written))
-	if err != nil {
-		return 0, fmt.Errorf("%q isn't a slot number: %w", strings.TrimSpace(written), ErrSlots)
-	}
-	if n < 1 || n > availability.MaxSlotLimit {
-		return 0, fmt.Errorf("slots are numbered from 1 to %d: %w", availability.MaxSlotLimit, ErrSlots)
-	}
-	return n, nil
-}
-
-// A SlotTarget gives some of a node's slots a target other than the
-// node's own, with what it covers.
-type SlotTarget struct {
-	Slots  SlotSet
-	Target string
-	Scope  Scope
-}
-
-// TargetOf returns the target slot number slot registers its runners in,
-// and what it covers: the one SlotTargets give it, or else the node's.
-func (n Node) TargetOf(slot int) (string, Scope) {
-	for _, t := range n.SlotTargets {
-		if t.Slots.Has(slot) {
-			return t.Target, t.Scope
-		}
-	}
-	return n.Target, n.Scope
 }

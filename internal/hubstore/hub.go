@@ -39,10 +39,14 @@ type Hub struct {
 	// allowlist, in the order they were added. Each target's runner
 	// version is in Versions.
 	Targets []Target
-	// Pool is the Hub's nodes and codes. Its DefaultTarget is the one in
-	// Settings, its Targets hold each of Targets' scope and runner
-	// version, and its Protocol is set by each Started. It holds the
-	// history setting, which pool.SetKeepHistory sets.
+	// Dropped are the targets the operator removed that still hold a
+	// runner's registration: the Hub keeps what it needs to delete it, and
+	// mints and reads nothing there. Each goes once its registrations have.
+	Dropped []Target
+	// Pool is the Hub's nodes and codes. Its Targets hold each of
+	// Targets' scope and runner version, its Order their order, and its
+	// Protocol is set by each Started. It holds the history setting, which
+	// pool.SetKeepHistory sets.
 	Pool pool.Pool
 	// Labels are each node's custom labels, by node ID.
 	Labels map[string][]string
@@ -63,8 +67,6 @@ type Settings struct {
 	Listener Listener
 	// PoolLabel is the label every runner of the Hub carries.
 	PoolLabel string
-	// DefaultTarget is the target a new node starts with, or empty.
-	DefaultTarget string
 	// Operator is the operator's GitHub user ID, or 0 until the first
 	// sign-in records it.
 	Operator int64
@@ -178,6 +180,19 @@ type Target struct {
 	Added  time.Time
 }
 
+// Target returns the target key names, one the operator removed whose
+// registrations aren't all gone included, or false if the Hub holds none.
+func (h Hub) Target(key string) (Target, bool) {
+	for _, ts := range [][]Target{h.Targets, h.Dropped} {
+		for _, t := range ts {
+			if t.Key == key {
+				return t, true
+			}
+		}
+	}
+	return Target{}, false
+}
+
 // Scope returns what t covers, which its nodes need to tell their own
 // runs from others'.
 func (t Target) Scope() node.Scope { return node.Scope{Owner: t.GitHub.Owner, Repo: t.GitHub.Repo} }
@@ -198,8 +213,7 @@ func (t Target) Scope() node.Scope { return node.Scope{Owner: t.GitHub.Owner, Re
 // changes nothing.
 type Event any
 
-// SetSettings replaces the Hub's settings, the pool's default target
-// among them, from Origin. A change of the pool label is written, and
+// SetSettings replaces the Hub's settings, from Origin. A change of the pool label is written, and
 // retires every node's runners, which carry the old one.
 type SetSettings struct {
 	Settings Settings
@@ -238,18 +252,18 @@ func (e UnknownConnection) Error() string {
 
 // PutTarget adds a target, or replaces the one with its key, from
 // Origin. A new target is added to the runner versions too, which check
-// it at once, and the pool learns what it covers and writes it. While
-// the Hub has no default target, the target becomes it.
+// it at once, and the pool learns what it covers, writes it, and has
+// every node serve it that doesn't exclude it, a new one's every node.
 type PutTarget struct {
 	Target Target
 	Origin node.Origin
 }
 
-// DropTarget drops a target, and its runner version and the pool's
-// record of it with it, from Origin. The pool writes it. It's answered
-// with pool.ChangeRefused, a TargetInUse, while a node that isn't a
-// tombstone uses the target. Dropping the default target makes the first
-// target left the default, or none.
+// DropTarget drops a target, and its runner version, the pool's record
+// of it and every node's exclusion of it with it, from Origin. The pool
+// writes it. Its idle runners are retired on every node, and a busy one
+// finishes its job: until every registration there is gone, the target is
+// one of the Hub's Dropped.
 type DropTarget struct {
 	Key    string
 	Origin node.Origin

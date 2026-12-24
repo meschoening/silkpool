@@ -1,12 +1,15 @@
-{{/* Targets: the jobs waiting for the pool, its live part; then each target with its kind, App and nodes, the default for new nodes, Remove, what an organization target serves, and its runs-on lines; then "Add a target…", and the pool label. A refusal shows where its form is. */}}
+{{/* Targets: the jobs waiting for the pool, its live part; then each target with its kind, App and the nodes that serve it, Remove, what an organization target serves, and its runs-on lines; then "Add a target…", and the pool label. A refusal shows where its form is, or above the list for a Remove, whose target is gone by then. */}}
 {{define "main"}}<div class="page">
-<div class="head"><div><h1 class="h1">Targets</h1><p class="meta">Where runners register. Silkpool serves nothing else.</p></div></div>
+<div class="head"><div><h1 class="h1">Targets</h1><p class="meta">Where runners register. Every node serves each of them, unless you exclude it on the node's page. Silkpool serves nothing else.</p></div></div>
 <div class="wide">
 {{template "waiting" .}}
+{{- if eq .RefusedIn "remove"}}
+<p class="amber" role="alert">{{.Refusal}}</p>
+{{- end}}
 <ul class="tgs">
 {{- range .Targets}}
 <li class="tg" data-key="{{.Key}}">
-<div class="row"><span><b>{{.Title}}</b>{{if .Default}} <span class="mark">Default for new nodes</span>{{end}}</span><span class="btns">{{if not .Default}}<form method="post" action="/targets/default"><input type="hidden" name="target" value="{{.Key}}"><button class="lnk">Make default</button></form>{{end}}<form method="post" action="/targets/remove"><input type="hidden" name="target" value="{{.Key}}"><button class="lnk">Remove</button></form></span></div>
+<div class="row"><span><b>{{.Title}}</b></span><span class="btns"><form method="post" action="/targets/remove"><input type="hidden" name="target" value="{{.Key}}"><button class="lnk">Remove</button></form></span></div>
 <p class="meta">{{.Meta}}</p>
 {{- with .Serves}}
 <p class="meta">{{.}}</p>
@@ -20,10 +23,7 @@
 {{- with .Refused}}
 <p class="meta amber">{{.}}</p>
 {{- end}}
-{{- if eq $.RefusedIn .Key}}
-<p class="amber" role="alert">{{$.Refusal}}</p>
-{{- end}}
-<div class="lines">{{range .RunsOn}}{{template "copy" .}}{{else}}<p class="meta">Its runs-on lines show once a node uses it.</p>{{end}}</div>
+<div class="lines">{{range .RunsOn}}{{template "copy" .}}{{else}}<p class="meta">Its runs-on lines show once a node serves it.</p>{{end}}</div>
 </li>
 {{- else}}
 <li class="tg"><p class="meta">No targets yet. Nodes register their runners in a target, so add one.</p></li>
@@ -64,7 +64,7 @@
 </div>{{end}}
 
 
-{{/* The jobs waiting for the pool, the page's live part: each with its workflow and name, linking its run on GitHub, its repository, its runs-on and when it was queued, then the nodes that could take it, each with what it's doing, or in amber why none could. Then each target the Hub couldn't read, or hasn't yet, in amber. */}}
+{{/* The jobs waiting for the pool, the page's live part: each with its workflow and name, linking its run on GitHub, its repository, its runs-on and when it was queued, then in amber that no node can take it now and why, if it's stuck, then the nodes that could take it, each with what it's doing, or in amber why none could. Then each target the Hub couldn't read, or hasn't yet, in amber. */}}
 {{define "waiting"}}<div class="waiting" id="waiting">
 <h2 class="h2">Waiting for the pool</h2>
 {{- if .Waiting}}
@@ -72,10 +72,14 @@
 {{- range .Waiting}}
 <li class="job"><span><a class="lnk is-ink" href="{{.URL}}" target="_blank" rel="noreferrer"><b>{{.Title}}</b> ↗</a> <span class="dim">in {{.Where}}</span></span>
 <p class="meta">{{.Meta}}</p>
+{{- with .Stuck}}
+<p class="meta amber">{{.}}</p>
+{{- end}}
 {{- range .Nodes}}
 <p class="meta">Could take it: {{.}}</p>
-{{- else}}
-<p class="meta amber">{{.None}}</p>
+{{- end}}
+{{- with .None}}
+<p class="meta amber">{{.}}</p>
 {{- end}}
 </li>
 {{- end}}

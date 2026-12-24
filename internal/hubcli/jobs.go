@@ -121,7 +121,7 @@ func (s *session) printJobs(l hubops.JobList) {
 		s.line("  Runs on", "["+strings.Join(j.RunsOn, ", ")+"]")
 		s.line("  Queued", fmt.Sprintf("%s, %s ago", c.When(j.Queued), wording.Duration(c.Now.Sub(j.Queued))))
 		if len(j.Nodes) == 0 {
-			s.line("  Nodes", fmt.Sprintf("None: no node of %s carries every label it asks for.", wording.Quote(j.Target)))
+			s.line("  Nodes", fmt.Sprintf("None: no node that serves %s carries every label it asks for.", wording.Quote(j.Target)))
 		}
 		for k, n := range j.Nodes {
 			label := ""
@@ -130,6 +130,7 @@ func (s *session) printJobs(l hubops.JobList) {
 			}
 			s.line(label, n.Name+" · "+wording.JobNode(c, n.Intent, n.ResumeAt, n.State, n.Connected))
 		}
+		s.line("  Stuck", j.StuckLine(c))
 		s.line("  On GitHub", j.URL)
 	}
 	var notes []string

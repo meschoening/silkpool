@@ -697,8 +697,8 @@ func lastLine(path string) string {
 func (s *Slots) forgetContainers() {
 	s.cache.mu.Lock()
 	defer s.cache.mu.Unlock()
-	for n, key := range s.cache.prepared {
-		if strings.HasSuffix(key, containersKey) {
+	for n, p := range s.cache.prepared {
+		if p.mode == withContainers {
 			delete(s.cache.prepared, n)
 		}
 	}

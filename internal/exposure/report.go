@@ -10,10 +10,11 @@ import (
 )
 
 // A Request is what the agent asks of the helper (Run): the paths the
-// read check probes, and the folders the survey walks, with those it
-// skips.
+// read check probes, those the drive check looks at, and the folders the
+// survey walks, with those it skips.
 type Request struct {
 	Probe []string `json:"probe,omitempty"`
+	Look  []string `json:"look,omitempty"`
 	Walk  []string `json:"walk,omitempty"`
 	Skip  []string `json:"skip,omitempty"`
 }
@@ -24,6 +25,8 @@ type Report struct {
 	UID int `json:"uid"`
 	// Visible are the probed paths the account can see.
 	Visible []string `json:"visible,omitempty"`
+	// Looked are the looks at what the drive check asked about, one each.
+	Looked []Look `json:"looked,omitempty"`
 	// Places are the shared places: the folders the walk found that the
 	// account can list and create entries in, and doesn't own.
 	Places []Place `json:"places,omitempty"`
@@ -35,6 +38,19 @@ type Report struct {
 	// Error says why the helper couldn't do what it was asked.
 	Error string `json:"error,omitempty"`
 }
+
+// A Look is what the account can do at Path: look it up, since it may
+// enter the folder above; list it, or open it if it's a file; and enter
+// it, if it's a folder.
+type Look struct {
+	Path  string `json:"path"`
+	Reach bool   `json:"reach,omitempty"`
+	List  bool   `json:"list,omitempty"`
+	Enter bool   `json:"enter,omitempty"`
+}
+
+// sees reports whether the account can read something there.
+func (l Look) sees() bool { return l.List || l.Enter }
 
 // A Place is a folder outside Silkpool's own that the account can create
 // entries in, and doesn't own.
@@ -56,8 +72,6 @@ type Kind int
 const (
 	// Read is something outside the account's own that it can read.
 	Read Kind = iota
-	// Volume is a volume in /Volumes that the account can read.
-	Volume
 	// Change is a folder of the OS's software the account can change.
 	Change
 	// Unlisted is a folder of the OS's software the account can enter
@@ -71,19 +85,15 @@ type Hit struct {
 	Kind Kind
 }
 
-// Hits returns the hits of a check whose read check saw visible, beside
-// survey, the latest survey: what it saw, in its order, then each shared
+// Hits returns the hits of a check, which close every slot: those of a
+// read check that saw visible, beside survey, the latest survey: what it saw, in its order, then each shared
 // place in the folders of the OS's software that isn't sticky, so that
 // the account could replace what's in it, and each folder there that the
 // account can enter but not list, by path.
 func Hits(visible []string, survey Report) []Hit {
 	var hits []Hit
 	for _, p := range visible {
-		kind := Read
-		if under(p, "/Volumes") {
-			kind = Volume
-		}
-		hits = append(hits, Hit{p, kind})
+		hits = append(hits, Hit{p, Read})
 	}
 	var changes []Hit
 	changeable := func(p string) bool {
@@ -111,8 +121,6 @@ func Detail(hits []Hit) string {
 	p := quote(secret.Scrub(h.Path))
 	var d string
 	switch h.Kind {
-	case Volume:
-		d = fmt.Sprintf("%s can be read by Silkpool's service account: eject it, or take away other accounts' access to it", p)
 	case Change:
 		d = fmt.Sprintf("%s can be changed by Silkpool's service account: take away other accounts' write access with chmod o-w %s", p, p)
 	case Unlisted:

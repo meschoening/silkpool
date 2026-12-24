@@ -68,7 +68,7 @@ silkpool resume
 Resumed: build-pc takes jobs again.
 ```
 
-A node with no target can't be resumed: `silkpool resume` says "The node has no target: choose a target first." The install pages say how to give it one.
+A node that serves no target runs no jobs, and says so: "It excludes every target, so it runs no jobs." or "Its Hub has no targets yet, so it has no jobs to run." The install pages say how a node gets its targets. `silkpool status` lists them, on its `Runs jobs for` line, and shows the target each listening slot listens in.
 
 Resume checks that it's based on what you saw. If the node's settings changed after the CLI read them, or after the tray or the dashboard showed them, it doesn't apply, and says what changed:
 
@@ -183,7 +183,7 @@ One about a condition can't be dismissed, and clears by itself once the conditio
 
 A node runs only authorized GitHub users' jobs: a job runs only if the user it's for, the user who started or re-ran it, and, for a pull request, the pull request's author are all on the list of its GitHub connection. A job of anyone else's fails before any of its steps run, with no step run after it, `if: always()` ones included. Its entry in the dashboard's Activity reads "Refused job …", naming who wasn't listed. On GitHub, it fails with no log: its "Set up runner" step, Silkpool's check, shows as never finished, and its own steps as never run. To let that person's jobs run, add them to the list ([Authorized users](install-hub-linux.md#authorized-users)), then run the job again.
 
-A node whose Hub sends it no list takes no jobs, and shows Degraded with "Agent and Hub versions don't match", saying the Hub sent no list. So does a node whose Silkpool is older than its Hub's, saying to upgrade it. Upgrade whichever is older.
+A node that serves targets of several GitHub accounts holds a list for each, and checks a job against its own account's. It takes no jobs of an account whose list it doesn't have. A node and a Hub whose versions can't work together show Degraded with "Agent and Hub versions don't match", and say which to upgrade.
 
 The check is of who started a job, not of what it runs: a compromised dependency in a listed user's own code still runs as theirs.
 
@@ -192,11 +192,11 @@ The check is of who started a job, not of what it runs: a compromised dependency
 Silkpool never serves a public repository: a job there could come from anyone's fork. The Hub won't add a public repository as a target, or a runner group that allows public repositories, and it checks its targets again every minute. When a repository target turns public, or an organization target's runner group is set to **Allow public repositories**, the Hub **refuses** that target at its next check:
 
 - **Its runners stop at once, idle and busy.** A job that was running when the target turned public may be a fork's, so it isn't allowed to finish. The Hub can't tell GitHub why it stopped, so GitHub keeps such a job in progress until its own timeout, and then fails it: cancel it on GitHub if you don't want to wait.
-- **No new runner is registered there.** A node's slots that use the target show "GitHub refused the registration" and wait.
+- **No new runner is registered there.** The nodes' slots go on with their other targets. A node that serves no other shows "GitHub refused the registration" and waits.
 - **The Hub doesn't read its waiting jobs,** and the dashboard's **Targets** page says so.
 - **Targets says why,** beside the target: "Refused since 9:41 AM: its repository is public, and Silkpool never serves a public repository." `sudo silkpool-hub target list` says the same, on its `Refused` line. The Hub writes it in its history, under Settings, and logs it, naming the runner group for an organization target.
 
-To have it served again, **make the repository private again**, or **turn off Allow public repositories** for the runner group in the organization's settings. At its next check, within a minute, the Hub serves the target again, writes that in its history, and the nodes get new runners. Nothing else needs doing. If you meant to make it public, remove the target instead, on Targets or with `sudo silkpool-hub target remove`, once no node uses it.
+To have it served again, **make the repository private again**, or **turn off Allow public repositories** for the runner group in the organization's settings. At its next check, within a minute, the Hub serves the target again, writes that in its history, and the nodes get new runners. Nothing else needs doing. If you meant to make it public, remove the target instead, on Targets or with `sudo silkpool-hub target remove`.
 
 A target the Hub can no longer see at all, because its repository left the App's installation, is **lost** rather than refused, and its runners stop the same way until the App covers it again.
 
@@ -220,14 +220,14 @@ silkpool enroll <code>
 
 A new enrollment is a new node. The old Hub keeps its record of the removed node, but nothing it held for the node comes to the new Hub, or back to the old one:
 
-- **its target and its slots' own targets:** the node gets the new Hub's default target, or none if that Hub has no target when it enrolls. Give it its targets again, on its page there or with `sudo silkpool-hub node set-target`, as the install pages say.
+- **its excluded targets:** the node serves every target of the new Hub. Exclude the ones it shouldn't, on its page there or with `sudo silkpool-hub node exclude`, as the install pages say.
 - **its own labels,** added with `sudo silkpool-hub node label add`: add them again.
 
 Its runners carry the new Hub's pool label, which `sudo silkpool-hub pool-label` shows, and run only the jobs of the new Hub's [authorized users](install-hub-linux.md#authorized-users). A workflow whose `runs-on` names the old Hub's pool label needs the new one, if they differ.
 
 The removal also wipes the node's own settings, so it comes back with a new node's:
 
-- **Paused indefinitely:** resume it once it has a target.
+- **Paused indefinitely:** resume it once you've excluded what it shouldn't serve.
 - **a slot limit of 1.**
 - **auto-resume off,** at 8:00 AM every day, in the machine's own time zone, as [Auto-resume](#auto-resume) says, whatever zone it had.
 - **no budget,** on Windows and Linux.
@@ -254,6 +254,7 @@ These are all the `silkpool` commands, as `silkpool help` gives them on Linux an
 | `silkpool cache [on\|off\|empty] [flags]` | Show or change the cache folder jobs keep between them. |
 | `silkpool containers [on\|off] [flags]` | Show or change whether jobs may run containers (Linux). |
 | `silkpool desktop [on\|off\|forget\|auto]` | Show or change desktop jobs, which open windows as you (macOS), or approve or deny one. |
+| `silkpool drives [allow\|block <drive>]` | List the drives, or allow one for jobs or block it again (Windows, macOS). |
 | `silkpool enroll <code> [--name <name>]` | Enroll this machine in a Hub. Needs sudo. |
 | `silkpool remove [--force] [--yes] [--json]` | Remove this machine from its Hub. Needs sudo. |
 | `silkpool set-hub-url <url> [--json]` | Point this node at its Hub's new URL. Needs sudo. |

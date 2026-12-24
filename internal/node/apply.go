@@ -2,7 +2,6 @@ package node
 
 import (
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/meschoening/silkpool/internal/availability"
@@ -60,6 +59,7 @@ func (n Node) Apply(e Event, now time.Time) (Node, []Effect) {
 	a.record(e)
 	a.approvalsDue()
 	a.cache(e, before)
+	a.drives(e, before)
 	a.settle()
 	a.budget(e)
 	a.install(installs, e)
@@ -112,10 +112,7 @@ func (a *applying) hosting(runner string) *Slot {
 func (a *applying) record(e Event) {
 	switch e := e.(type) {
 	case HubSettings:
-		owner := a.n.Scope.Owner
-		a.n.Target, a.n.Scope, a.n.SlotTargets = e.Target, e.Scope, e.SlotTargets
-		a.wanted(e.RunnerApp)
-		a.authorized(e.Authorized, owner)
+		a.settings(e)
 	case InstallReady:
 		a.installReady(e.Version)
 	case InstallFailed:
@@ -142,6 +139,8 @@ func (a *applying) record(e Event) {
 		a.n.Console = e.Account
 	case FullDiskAccess:
 		a.n.NoFullDiskAccess = !e.Granted
+	case Drives:
+		a.n.Drives = Drives{Open: slices.Clone(e.Open), Readable: e.Readable, System: e.System, Volumes: slices.Clone(e.Volumes)}
 	case DesktopLeftovers:
 		a.desktopLeftovers(e)
 	case SlotWaiting:
@@ -161,9 +160,9 @@ func (a *applying) record(e Event) {
 			// Desktop jobs were turned on or off as it was prepared: it's
 			// prepared again for the mode the node wants now.
 			s.Phase = Free
-		case a.n.Unlisted:
+		case a.n.unserved() != "":
 			s.Phase = Free
-			a.unlisted(s)
+			a.unservedSlot(s)
 		case a.n.waits():
 			// No slot gets a runner while another waits for every slot to
 			// be idle: it's prepared again, and joins the wait (#492).
@@ -187,6 +186,8 @@ func (a *applying) record(e Event) {
 			s.Phase = Free
 			a.fail(s, e.Reason, e.Detail)
 		}
+	case ExposureChecked:
+		a.exposureChecked(e)
 	case Granted:
 		a.granted(e)
 	case GrantFailed:
@@ -265,39 +266,6 @@ func (a *applying) record(e Event) {
 	}
 }
 
-// authorized keeps the list of authorized users the Hub sent, and has
-// the agent write it where the slots' job-started hook reads it when it
-// or the account the node's targets belong to, owner before, changes, so
-// the file on disk always follows the Hub. The agent hands
-// the slots the node's list itself as it starts.
-// With no list, the node takes no runners. Once a list comes, a slot that
-// waited for one prepares at once.
-func (a *applying) authorized(list []string, owner string) {
-	unlisted := len(list) == 0
-	if unlisted == a.n.Unlisted && slices.Equal(list, a.n.Authorized) && strings.EqualFold(owner, a.n.Scope.Owner) {
-		return
-	}
-	a.n.Authorized, a.n.Unlisted = slices.Clone(list), unlisted
-	a.emit(SetAuthorized{Owner: a.n.Scope.Owner, Logins: slices.Clone(list)})
-	if a.n.Unlisted {
-		return
-	}
-	for i := range a.n.Slots {
-		if s := &a.n.Slots[i]; s.Phase == Free && s.Failure.Detail == NoListDetail {
-			s.Failure.RetryAt = a.now
-		}
-	}
-}
-
-// NoListDetail is the detail of a slot that takes no runner because the
-// Hub sent the node no list of authorized users (ADR 0021). The reason is
-// VersionMismatch, which every Hub reads: an older Hub is the one that
-// sends none.
-const NoListDetail = "The Hub sent this node no list of authorized GitHub users, so it takes no jobs. Upgrade the Hub, or set the list for this node's GitHub connection in the Hub's Settings."
-
-// unlisted fails s for want of a list of authorized users.
-func (a *applying) unlisted(s *Slot) { a.fail(s, VersionMismatch, NoListDetail) }
-
 // fail records a failed attempt in s.
 func (a *applying) fail(s *Slot, reason Reason, detail string) {
 	f := &s.Failure
@@ -317,11 +285,14 @@ func (a *applying) reset(s *Slot) {
 
 func (a *applying) granted(e Granted) {
 	s := a.slot(e.Slot, Requesting)
-	if s == nil || !a.n.wants(*s) || a.n.waits() || len(a.n.Authorized) == 0 || s.Desktop != a.n.desktopOf(s.Number) || e.Desktop != (s.Desktop != "") {
+	target, serves := a.n.target(e.Target)
+	if s == nil || !a.n.wants(*s) || a.n.waits() || !a.n.takes(e.Target) || s.Desktop != a.n.desktopOf(s.Number) || e.Desktop != (s.Desktop != "") {
 		// Never started, the registration can't take a job, so the slot
-		// needn't wait for its deletion. The Hub sends its settings before
-		// any grant, so a grant with no list means it has none to send. A
-		// grant for another mode than the node's now, or with another
+		// needn't wait for its deletion. One in a target the node has
+		// stopped serving since it asked is prepared again, and asks
+		// again. The Hub sends its settings before any grant, so a grant
+		// in a target whose account has no list means it has none to send.
+		// A grant for another mode than the node's now, or with another
 		// label than the slot asked for, as from a Hub that doesn't know
 		// desktop runners, is never started as the desktop account (ADR
 		// 0022). While a slot waits for every slot to be idle, no runner
@@ -329,8 +300,10 @@ func (a *applying) granted(e Granted) {
 		if s != nil {
 			s.Phase = Free
 			switch {
-			case a.n.wants(*s) && len(a.n.Authorized) == 0:
-				a.unlisted(s)
+			case a.n.wants(*s) && a.n.unserved() != "":
+				a.unservedSlot(s)
+			case a.n.wants(*s) && serves && !a.n.listed(target):
+				a.fail(s, VersionMismatch, NoListDetail)
 			case s.Desktop == a.n.desktopOf(s.Number) && e.Desktop != (s.Desktop != ""):
 				a.fail(s, VersionMismatch, "The Hub didn't mint the desktop slot's runner with the desktop label: upgrade the Hub")
 			}
@@ -339,8 +312,8 @@ func (a *applying) granted(e Granted) {
 		return
 	}
 	containers, desktop := a.n.Availability.Cache.Containers, s.Desktop
-	s.Phase, s.Runner = Hosting, Runner{Name: e.Runner, Started: a.now, Version: a.n.Installed, Containers: containers, Desktop: desktop, Hooked: true, Agent: a.n.Machine.Agent}
-	a.emit(StartListener{Slot: s.Number, Runner: e.Runner, Version: a.n.Installed, Containers: containers, Desktop: desktop})
+	s.Phase, s.Runner = Hosting, Runner{Name: e.Runner, Target: target.Key, Scope: target.Scope, Started: a.now, Version: a.n.Installed, Containers: containers, Desktop: desktop, Hooked: true, Agent: a.n.Machine.Agent}
+	a.emit(StartListener{Slot: s.Number, Runner: e.Runner, Target: target.Key, Version: a.n.Installed, Containers: containers, Desktop: desktop})
 }
 
 func (a *applying) exited(s *Slot, code int) {
@@ -468,6 +441,9 @@ func (a *applying) started(alive []string) {
 			// The Hub deletes a registration granted to the agent that
 			// went down.
 			s.Phase = Free
+		case s.Phase == Free:
+			// An exposure check under way died with the agent.
+			s.Recheck.Asked = time.Time{}
 		case s.Phase == Resetting:
 			a.emit(ResetSlot{Slot: s.Number})
 		case s.Phase == DeletingSlot:
@@ -511,8 +487,9 @@ func (a *applying) connected() {
 	}
 }
 
-// settle grows the slot table to the slot limit, settles each slot, and
-// drops free slots above the limit.
+// settle grows the slot table to the slot limit, settles each slot,
+// drops free slots above the limit, and asks for the exposure checks due
+// of the slots left (recheck).
 func (a *applying) settle() {
 	n := a.n
 	limit := n.Availability.SlotLimit
@@ -531,11 +508,17 @@ func (a *applying) settle() {
 	for len(n.Slots) > limit && n.Slots[len(n.Slots)-1].Phase == Free {
 		n.Slots = n.Slots[:len(n.Slots)-1]
 	}
+	for i := len(n.Slots) - 1; i >= 0; i-- {
+		a.recheck(&n.Slots[i])
+	}
 }
 
 // settleSlot starts whatever s needs next, and works out its grace.
 func (a *applying) settleSlot(s *Slot) {
 	wanted := a.n.wants(*s)
+	if !a.n.rechecked(*s) {
+		s.Recheck = Recheck{}
+	}
 	switch s.Phase {
 	case Free:
 		switch {
@@ -545,10 +528,12 @@ func (a *applying) settleSlot(s *Slot) {
 		case !wanted && s.Failure.Reason != SlotExposed:
 			s.Failure = Failure{}
 		case !wanted:
-		case a.n.Unlisted:
-			// No list, no runner: it would refuse every job.
-			if s.Failure.Detail != NoListDetail {
-				a.unlisted(s)
+			// It's exposed: settle asks for its exposure check (recheck).
+		case a.n.unserved() != "":
+			// No list, no runner: it would refuse every job. Nor from a Hub
+			// that can't say which target a runner is in.
+			if s.Failure.Detail != a.n.unserved() {
+				a.unservedSlot(s)
 			}
 		case a.n.waits() && a.n.desktopOf(s.Number) != "":
 			// The desktop slot's preparation, as another account, doesn't
@@ -592,13 +577,14 @@ func (a *applying) settleSlot(s *Slot) {
 // longer start from, or with or without a container engine while new
 // runners start otherwise (#380), or with no job-started hook, as an
 // older agent started it, or by another version of the agent than the
-// one running (#434), or while the node has no list of authorized
-// users (ADR 0021), or as another account than new runners of its slot
+// one running (#434), or in a target the node takes no runners in, since
+// it excludes it, the Hub has removed it, or it has no list of its
+// account's authorized users (ADR 0021), or as another account than new runners of its slot
 // run as (ADR 0022); takes it back if it's wanted again;
 // and acts on its deadlines.
 func (a *applying) settleRunner(s *Slot, wanted bool) {
 	r := &s.Runner
-	outdated := a.n.outdated(*r) || r.Containers != a.n.Availability.Cache.Containers || a.n.Unlisted || !r.Hooked || r.Agent != a.n.Machine.Agent || r.Desktop != a.n.desktopOf(s.Number) || a.n.waits()
+	outdated := a.n.outdated(*r) || r.Containers != a.n.Availability.Cache.Containers || !a.n.takes(r.Target) || !r.Hooked || r.Agent != a.n.Machine.Agent || r.Desktop != a.n.desktopOf(s.Number) || a.n.waits()
 	if r.Retirement == Retiring && !r.RetireAt.IsZero() && wanted && !outdated && (r.Listening || !r.Late) {
 		// The Hub didn't answer, and the runner is wanted again: the
 		// drain is cancelled.

@@ -150,6 +150,9 @@ func (v View) Lead() string {
 		}
 		return fmt.Sprintf("Running %s.", plural(len(running), "job"))
 	case node.Starting:
+		if w := v.noTargets(); w != "" {
+			return w
+		}
 		if limit > 1 {
 			return "Getting runners ready for jobs."
 		}
@@ -341,19 +344,36 @@ type Row struct {
 	Amber bool
 }
 
-// Rows are the node's slot rows. While the node is paused, free slots
-// leave the list.
+// listensIn says which target r listens in, or is empty for a runner an
+// older agent started, which didn't know.
+func listensIn(r node.Runner) string {
+	if r.Target == "" {
+		return ""
+	}
+	return "In " + Quote(r.Target)
+}
+
+// Rows are the node's slot rows. While the node is paused, or serves no
+// target, free slots leave the list.
 func (v View) Rows() []Row {
 	n := v.Node
 	var rows []Row
 	for _, s := range n.Slots {
-		wanted := n.Availability.Intent == availability.OnDuty && s.Number <= n.Availability.SlotLimit
+		wanted := n.Availability.Intent == availability.OnDuty && s.Number <= n.Availability.SlotLimit && v.noTargets() == ""
 		if s.Phase == node.Free && !wanted && s.Failure.Reason == 0 {
 			continue
 		}
 		rows = append(rows, v.row(s, wanted))
 	}
 	return rows
+}
+
+// NoRows says why the node has no slot rows.
+func (v View) NoRows() string {
+	if v.Node.Availability.Intent == availability.OnDuty {
+		return "No slots are open while it serves no target."
+	}
+	return "No slots are open while it's paused."
 }
 
 func (v View) row(s node.Slot, wanted bool) Row {
@@ -391,11 +411,11 @@ func (v View) row(s node.Slot, wanted bool) Row {
 		switch {
 		case r.Job != "" && (r.Retirement == node.Cancelling || r.Retirement == node.StoppingLost):
 			row.Main = "Cancelling " + r.Job
-			row.Sub = v.repo()
+			row.Sub = repo(r)
 		case r.Job != "":
 			row.Main = r.Job
 			row.Right = Duration(v.Clock.Now.Sub(r.JobSince))
-			subs := []string{v.repo()}
+			subs := []string{repo(r)}
 			if r.Approval == node.Waiting {
 				subs = append(subs, "waits for your approval")
 			}
@@ -412,9 +432,9 @@ func (v View) row(s node.Slot, wanted bool) Row {
 			row.Main = "Retiring the idle runner…"
 			row.Sub = v.refused(r)
 		case r.Listening && r.Desktop != "":
-			row.Main = "Listening for a desktop job, as " + r.Desktop
+			row.Main, row.Sub = "Listening for a desktop job, as "+r.Desktop, listensIn(r)
 		case r.Listening:
-			row.Main = "Listening for a job"
+			row.Main, row.Sub = "Listening for a job", listensIn(r)
 		default:
 			row.Main = "Getting a runner ready…"
 			failing()
@@ -448,13 +468,26 @@ func (v View) row(s node.Slot, wanted bool) Row {
 	return row
 }
 
-// repo is the repository the node's target is, or "" for an
-// organization's.
-func (v View) repo() string {
-	if sc := v.Node.Scope; sc.Repo != "" {
+// repo is the repository r's target is, or "" for an organization's.
+func repo(r node.Runner) string {
+	if sc := r.Scope; sc.Repo != "" {
 		return sc.Owner + "/" + sc.Repo
 	}
 	return ""
+}
+
+// noTargets says why an On duty node runs no jobs though nothing fails: it
+// serves no target, since it excludes every one or its Hub has none. It's
+// empty for any other node.
+func (v View) noTargets() string {
+	n := v.Node
+	switch {
+	case n.Availability.Intent != availability.OnDuty || len(n.Targets) > 0 || n.OlderHub || n.Removal.Started || n.State() != node.Starting:
+		return ""
+	case len(n.Excluded) > 0:
+		return "It excludes every target, so it runs no jobs."
+	}
+	return "Its Hub has no targets yet, so it has no jobs to run."
 }
 
 // A NoticeText is a notice in words: what it says, and for one about a
@@ -472,6 +505,10 @@ type NoticeText struct {
 	// approval, which is answered with Approve or Deny rather than
 	// dismissed (ADR 0022).
 	Ask bool
+	// Drive is the volume ID of the open drive the notice names, with
+	// its letter and label, which the tray's Allow for jobs button
+	// allows, or "" if the node's drives don't list it (ADR 0027).
+	Drive, DriveName, DriveLabel string
 }
 
 // Notices are the node's notices in words, oldest first.
@@ -505,6 +542,20 @@ func (v View) Notices() []NoticeText {
 			// The same words as the Degraded reason it becomes on duty.
 			t.Text = Sentence(node.NoFullDiskAccess.String()) + " " + FullDiskAccess
 			t.Clears = "Clears when Silkpool has Full Disk Access, or when the node is resumed and its slots show the reason themselves."
+			t.Amber = true
+		case node.NoticeOpenDrive:
+			// Its detail says it all, as an older tray, which doesn't know
+			// the kind, shows it (ADR 0027).
+			t.Text = Sentence(x.Detail)
+			t.Clears = "Clears when the drive is allowed for jobs or ejected, or Silkpool can keep jobs off it. Slots stay open meanwhile."
+			t.Amber = true
+			if i := slices.IndexFunc(v.Node.Drives.Volumes, func(vol node.Volume) bool { return vol.Open == x.Detail }); i >= 0 {
+				vol := v.Node.Drives.Volumes[i]
+				t.Drive, t.DriveName, t.DriveLabel = vol.ID, vol.Name, vol.Label
+			}
+		case node.NoticeReadableEntry:
+			t.Text = Sentence(x.Detail)
+			t.Clears = "Clears when Silkpool can keep jobs off it, or it's gone. Slots stay open meanwhile."
 			t.Amber = true
 		default:
 			t.Text = Sentence(x.Detail)

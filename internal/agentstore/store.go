@@ -315,7 +315,7 @@ func syncDir(dir string) error {
 
 // migrations make the agent's schema, one version each. A change to the
 // stored form adds one, and a golden file of the version it makes.
-var migrations = []store.Migration{createV1, addRefusedAt, addSlotTargets, addRefusals, addAgentVersion, addSlotWaits, addDesktopAccount}
+var migrations = []store.Migration{createV1, addRefusedAt, addSlotTargets, addRefusals, addAgentVersion, addSlotWaits, addDesktopAccount, addDrives, addAllowedDrives, shareTargets}
 
 // tooNew is what the operator can do about a database a newer Silkpool
 // wrote. The copy of the state folder made before upgrading isn't a way
@@ -366,6 +366,44 @@ func addSlotWaits(*sql.Tx) error { return nil }
 // account, one with them off has none, and one without the turn-on has
 // none to post, so the tables don't change.
 func addDesktopAccount(*sql.Tx) error { return nil }
+
+// addDrives makes version 8, whose node can carry what its exposure
+// check found on the drives other than the system drive, and whose
+// notices the kinds open-drive and readable-entry (ADR 0027, #507). The
+// bodies are JSON, and a node without them has found nothing there, so
+// the tables don't change.
+func addDrives(*sql.Tx) error { return nil }
+
+// addAllowedDrives makes version 9, whose node can carry the drives the
+// operator allowed for jobs, and the drives the latest check listed,
+// and whose history can carry allowing and blocking a drive, with the
+// refusals drives-not-local, no-drives, drives-unlisted, no-such-drive
+// and system-drive (ADR 0027, #512), a Mac's among them (#520), and whose slots can carry the
+// exposure checks of one the node doesn't want (#508). The bodies are
+// JSON, and a node without them has allowed no drive and checked no such
+// slot, so the tables don't change.
+func addAllowedDrives(*sql.Tx) error { return nil }
+
+// shareTargets makes version 10, whose node carries every target it
+// serves, those it excludes, a list of authorized users for each account,
+// and the target of each runner, in place of a target and a list of its
+// own and its slots' (ADR 0028, #518). It keeps serving the targets it
+// had, so its cache's folders stay, until the Hub's settings say more.
+func shareTargets(tx *sql.Tx) error {
+	var body string
+	switch err := tx.QueryRow(`SELECT body FROM node WHERE key = ?`, nodeKey).Scan(&body); {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return err
+	}
+	shared, err := store.ShareTargets(json.RawMessage(body))
+	if err != nil {
+		return fmt.Errorf("the node: %w", err)
+	}
+	_, err = tx.Exec(`UPDATE node SET body = ? WHERE key = ?`, string(shared), nodeKey)
+	return err
+}
 
 func createV1(tx *sql.Tx) error {
 	for _, name := range []string{"settings", "node"} {

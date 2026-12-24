@@ -6,9 +6,11 @@
 //
 // It's the Hub's half of that decision, beside package registration,
 // which keeps the runners the Hub mints, and package node, which is the
-// agent's half. It also sends each node its Hub settings: its target,
-// what the target covers, and the runner version package runnerapp
-// picks for it.
+// agent's half. The Hub's targets are one list, and a node serves every
+// one of them but those it excludes (ADR 0028). The pool sends each node
+// its Hub settings: the targets it serves, what they cover, their
+// accounts' lists of authorized users, and the newest runner version
+// package runnerapp picks for them.
 //
 // It writes the Hub's history, keeps each node's last seen, and raises
 // the Hub's own notices, as "Define Silkpool's events, audit trail,
@@ -32,6 +34,7 @@ package pool
 import (
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -48,13 +51,12 @@ type Pool struct {
 	// Codes are the enrollment codes the Hub has made, oldest first, for
 	// CodeRetention after each was made.
 	Codes []Code
-	// DefaultTarget is the target a new node starts with, or empty if
-	// the Hub has none. Target management sets it.
-	DefaultTarget string
 	// Targets are what the pool keeps of each target the Hub holds, by
 	// its key, to send its nodes their Hub settings and to raise the
-	// notice of a lost target.
+	// notice of a lost target. Order is their keys, in the order the
+	// operator added them, which is the order of the list (Held).
 	Targets map[string]Target
+	Order   []string
 	// Protocol is the version of the Hub-agent protocol the Hub speaks,
 	// as of its latest start.
 	Protocol int
@@ -126,41 +128,31 @@ func (r Refusal) String() string {
 	return fmt.Sprintf("Refusal(%d)", int(r))
 }
 
-// A SlotTarget gives some of a node's slots a target other than the
-// node's own.
-type SlotTarget struct {
-	Slots  node.SlotSet
-	Target string
-}
-
-// TargetOf returns the target slot number slot of n registers its
-// runners in: the one its SlotTargets give it, or else n's.
-func (n Node) TargetOf(slot int) string {
-	for _, t := range n.SlotTargets {
-		if t.Slots.Has(slot) {
-			return t.Target
+// Held returns the keys of the Hub's targets, in the order of its list.
+// One Order doesn't name comes after those it does, by key.
+func (p Pool) Held() []string {
+	var keys []string
+	for _, key := range p.Order {
+		if _, ok := p.Targets[key]; ok {
+			keys = append(keys, key)
 		}
 	}
-	return n.Target
+	for _, key := range slices.Sorted(maps.Keys(p.Targets)) {
+		if !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }
 
-// Targets returns every target n has: its own, if any, then those its
-// SlotTargets give, in their order.
-func (n Node) Targets() []string {
-	var out []string
-	if n.Target != "" {
-		out = append(out, n.Target)
-	}
-	for _, t := range n.SlotTargets {
-		out = append(out, t.Target)
-	}
-	return out
+// Serves returns the keys of the targets n serves, in the order of the
+// Hub's list: every one n doesn't exclude, lost and refused ones too.
+func (p Pool) Serves(n Node) []string {
+	return slices.DeleteFunc(p.Held(), n.Excludes)
 }
 
-// Uses reports whether n has the target key, as its own or a slot's.
-func (n Node) Uses(key string) bool {
-	return slices.Contains(n.Targets(), key)
-}
+// Excludes reports whether n excludes the target key.
+func (n Node) Excludes(key string) bool { return slices.Contains(n.Excluded, key) }
 
 // A Code is an enrollment code. Holding it is the approval for one
 // machine to enroll: there's no queue of machines waiting in the Hub.
@@ -197,15 +189,17 @@ type Node struct {
 	// The Hub checks each connection's signature against it, and a
 	// tombstone keeps it.
 	Key string
-	// Target names the node's target, a Hub-owned setting, or is empty
-	// if it has none. It's the target of every slot SlotTargets don't
-	// name.
-	Target string
-	// SlotTargets give some of the node's slots a target of their own, a
-	// Hub-owned setting: each a target other than Target, holding at
-	// least one slot, with no slot in two, in the order of their lowest
-	// slot. Every target of a node has one owner (ADR 0005).
-	SlotTargets []SlotTarget
+	// Excluded are the Hub's targets the node excludes, a Hub-owned
+	// setting, in the order it excluded them. It serves every other one,
+	// and one added later (ADR 0028).
+	Excluded []string
+	// OneTarget reports that the node's agent, as it last connected, is
+	// from before nodes shared the Hub's targets: it can't be told which
+	// target a runner is in, or keep a list of authorized users for each
+	// account. The Hub grants it no runners, and sends it no Hub settings
+	// unless it has no target (lacksTarget), so it keeps what it has until
+	// it's upgraded.
+	OneTarget bool
 	// Connected reports that the node holds a live, authenticated
 	// connection. A node that isn't connected shows as Last known, and
 	// the Hub sends it nothing.

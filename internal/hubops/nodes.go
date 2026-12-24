@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meschoening/silkpool/internal/assign"
 	"github.com/meschoening/silkpool/internal/hubstore"
 	"github.com/meschoening/silkpool/internal/node"
 	"github.com/meschoening/silkpool/internal/pool"
@@ -30,11 +31,12 @@ type Node struct {
 	State     string    `json:"state,omitempty"`
 	Connected bool      `json:"connected"`
 	Seen      time.Time `json:"seen,omitzero"`
-	// Target is the node's target, which every slot SlotTargets don't
-	// name runs jobs for.
-	Target      string       `json:"target,omitempty"`
-	SlotTargets []SlotTarget `json:"slot_targets,omitempty"`
-	Labels      []string     `json:"labels,omitempty"`
+	// ExcludedTargets are the Hub's targets the node excludes, in the
+	// order of the Hub's list: it serves every other one. ExcludesAll
+	// reports that they're all of them, so it serves none.
+	ExcludedTargets []string `json:"excluded_targets,omitempty"`
+	ExcludesAll     bool     `json:"excludes_all,omitempty"`
+	Labels          []string `json:"labels,omitempty"`
 	// Jobs are the jobs its runners held, as it last reported them.
 	Jobs []string `json:"jobs,omitempty"`
 	// Removing reports that its removal has started, and Removed when it
@@ -43,23 +45,9 @@ type Node struct {
 	Removed  time.Time `json:"removed,omitzero"`
 }
 
-// A SlotTarget is a target some of a node's slots run jobs for instead
-// of the node's own, with the slots by number.
-type SlotTarget struct {
-	Slots  []int  `json:"slots"`
-	Target string `json:"target"`
-}
-
-// Targets returns the node's targets in words, such as
-// "acme/web · slots 2-3: acme/api", or
-// "No target".
-func (n Node) Targets() string {
-	var slots []wording.SlotsTarget
-	for _, t := range n.SlotTargets {
-		slots = append(slots, wording.SlotsTarget{Slots: node.SlotsOf(t.Slots...), Target: t.Target})
-	}
-	return wording.Targets(n.Target, slots)
-}
+// Targets returns which targets the node serves in words, such as "All
+// but acme/web".
+func (n Node) Targets() string { return wording.NodeTargets(n.ExcludedTargets, n.ExcludesAll) }
 
 // Platform returns the node's platform in words, "Windows · x64" or
 // "Unknown platform", or empty if it has never connected.
@@ -72,8 +60,11 @@ func (n Node) Platform() string {
 
 // A NodeChange is a node after a change, and whether it changed.
 type NodeChange struct {
-	Node    Node `json:"node"`
-	Changed bool `json:"changed"`
+	Node Node `json:"node"`
+	// Target is the target Exclude or Include was asked for, as the Hub
+	// writes it, whatever case it was given in.
+	Target  string `json:"target,omitempty"`
+	Changed bool   `json:"changed"`
 }
 
 // Nodes lists the nodes that aren't tombstones, in the order they
@@ -117,28 +108,41 @@ func (o *Ops) Rename(ctx context.Context, from node.Origin, name, to string) (No
 	})
 }
 
-// SetTarget gives the node named name the target written as target: for
-// every slot if slots is nil, and otherwise for the slots it writes, as
-// node.ParseSlots reads them, which a blank one doesn't. Its runners are
-// retired and minted again, busy ones once their jobs end.
-func (o *Ops) SetTarget(ctx context.Context, from node.Origin, name, target string, slots *string) (NodeChange, error) {
-	var set node.SlotSet
-	if slots != nil {
-		var err error
-		if set, err = node.ParseSlots(*slots); err != nil {
-			return NodeChange{}, refuse("invalid-slots", "%s", err)
-		}
-	}
-	return o.change(ctx, name, func(h hubstore.Hub, n pool.Node) (hubstore.Event, error) {
+// Exclude has the node named name exclude the target written as target:
+// its idle runners there are retired, a busy one finishes its job, and it
+// runs no more of the target's jobs. Include undoes it. What's already so
+// changes nothing.
+func (o *Ops) Exclude(ctx context.Context, from node.Origin, name, target string) (NodeChange, error) {
+	return o.serve(ctx, name, target, false, func(id, key string) hubstore.Event {
+		return pool.Exclude{Node: id, Target: key, Origin: from}
+	})
+}
+
+// Include has the node named name serve the target written as target
+// again, after Exclude.
+func (o *Ops) Include(ctx context.Context, from node.Origin, name, target string) (NodeChange, error) {
+	return o.serve(ctx, name, target, true, func(id, key string) hubstore.Event {
+		return pool.Include{Node: id, Target: key, Origin: from}
+	})
+}
+
+// serve applies the event f makes, unless whether the node named name
+// serves the target written as target is as serves has it already.
+func (o *Ops) serve(ctx context.Context, name, target string, serves bool, f func(id, key string) hubstore.Event) (NodeChange, error) {
+	var key string
+	c, err := o.change(ctx, name, func(h hubstore.Hub, n pool.Node) (hubstore.Event, error) {
 		t, err := findTarget(h, target)
 		if err != nil {
 			return nil, err
 		}
-		if key, others := n.Retargeted(t.Key, set); key == n.Target && slices.Equal(others, n.SlotTargets) {
+		key = t.Key
+		if n.Excludes(key) == !serves {
 			return nil, nil
 		}
-		return pool.Retarget{Node: n.ID, Target: t.Key, Slots: set, Origin: from}, nil
+		return f(n.ID, key), nil
 	})
+	c.Target = key
+	return c, err
 }
 
 // AddLabels gives the node named name the custom labels, lowercase, on
@@ -234,12 +238,16 @@ func byID(h hubstore.Hub, id string) (pool.Node, bool) {
 // nodeOf returns n as node list shows it.
 func nodeOf(h hubstore.Hub, n pool.Node) Node {
 	out := Node{
-		ID: n.ID, Name: n.Name, Connected: n.Connected, Target: n.Target,
+		ID: n.ID, Name: n.Name, Connected: n.Connected,
 		Labels: slices.Clone(h.Labels[n.ID]), Removing: n.Removing,
 	}
-	for _, t := range n.SlotTargets {
-		out.SlotTargets = append(out.SlotTargets, SlotTarget{Slots: t.Slots.Numbers(), Target: t.Target})
+	held := h.Pool.Held()
+	for _, key := range held {
+		if n.Excludes(key) {
+			out.ExcludedTargets = append(out.ExcludedTargets, key)
+		}
 	}
+	out.ExcludesAll = len(held) > 0 && len(out.ExcludedTargets) == len(held)
 	if !n.Seen.IsZero() {
 		out.Seen = n.Seen.UTC()
 	}
@@ -257,13 +265,7 @@ func nodeOf(h hubstore.Hub, n pool.Node) Node {
 
 // osArch returns the OS and architecture labels of a platform Silkpool
 // supports, or empty ones for none and for any other.
-func osArch(p runnerapp.Platform) (string, string) {
-	if !slices.Contains(runnerapp.Platforms, p) {
-		return "", ""
-	}
-	osPart, arch, _ := strings.Cut(string(p), "-")
-	return map[string]string{"linux": "linux", "win": "windows", "osx": "macos"}[osPart], arch
-}
+func osArch(p runnerapp.Platform) (string, string) { return assign.OSArch(p) }
 
 // unknownPlatform reports whether p is a platform a node's agent stated
 // that Silkpool doesn't support. The pool keeps any such platform as

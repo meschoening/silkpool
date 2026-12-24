@@ -33,6 +33,9 @@ type Connected struct {
 	Node     string
 	Protocol int
 	Platform runnerapp.Platform
+	// OneTarget reports that the agent is from before nodes shared the
+	// Hub's targets (Node.OneTarget).
+	OneTarget bool
 }
 
 // KeyRefused tells the Hub that a connection named Node but didn't prove
@@ -63,7 +66,8 @@ type Reported struct {
 // budget for a Mac is refused with ChangeRefused and node.ErrNoBudget,
 // since a Mac has none, and turning running desktop jobs without asking
 // on, or forgetting the desktop account, with node.ErrDesktopNotLocal,
-// since only the node itself may (ADR 0026).
+// since only the node itself may (ADR 0026), as is allowing a drive for
+// jobs or blocking it, with node.ErrDrivesNotLocal (ADR 0027).
 type Issued struct {
 	Node    string
 	Command node.Event
@@ -95,8 +99,8 @@ type Delivered struct {
 }
 
 // RunnerAppChanged tells the pool that Target's runner version changed,
-// as package runnerapp reports it. Each of the target's connected nodes
-// is sent its Hub settings, with the SHA-256 for its own platform. A
+// as package runnerapp reports it. Each connected node that serves the
+// target is sent its Hub settings, with the SHA-256 for its own platform. A
 // target the pool doesn't hold is ignored.
 type RunnerAppChanged struct {
 	Target  string
@@ -104,7 +108,8 @@ type RunnerAppChanged struct {
 }
 
 // AddTarget tells the pool the operator added Target, which covers
-// Scope, from Origin, or that its scope changed. Its runner version comes
+// Scope, from Origin, or that its scope changed, which reaches every
+// connected node that serves it at once. Its runner version comes
 // with RunnerAppChanged. Authorized is its GitHub connection's list of
 // authorized users (ADR 0021), or nil if it has none.
 type AddTarget struct {
@@ -116,7 +121,7 @@ type AddTarget struct {
 
 // Authorize tells the pool that Targets, every target of one GitHub
 // connection, now have Logins as their list of authorized users (ADR
-// 0021), which the pool sends each connected node that uses one of them.
+// 0021), which the pool sends each connected node that serves one of them.
 // The Hub's store writes the change into history, as the connection's.
 type Authorize struct {
 	Targets []string
@@ -124,6 +129,8 @@ type Authorize struct {
 }
 
 // DropTarget tells the pool the operator removed Target, from Origin.
+// Every node's exclusion of it goes with it, and each connected node is
+// sent its Hub settings without it.
 type DropTarget struct {
 	Target string
 	Origin node.Origin
@@ -180,20 +187,24 @@ type Rename struct {
 	Origin node.Origin
 }
 
-// Retarget gives a node Target as its target, from Origin: with no
-// Slots, the target of every slot, and otherwise only of Slots, which
-// the node's own target then no longer covers. If it's connected, it's
-// sent its new Hub settings, and its runners are retired. It's answered
-// with ChangeRefused if the pool doesn't hold the target, if Slots name
-// slots of a node with no target of its own, or if the target's owner
-// isn't that of the node's other targets. A tombstone keeps its
-// targets.
-type Retarget struct {
-	Node   string
-	Target string
-	Slots  node.SlotSet
-	Origin node.Origin
-}
+// Exclude has a node exclude Target, from Origin: it runs no more jobs
+// for it. If it's connected, it's sent its new Hub settings, and its idle
+// runners there are retired, while a busy one finishes its job. Include
+// undoes it. Each is answered with ChangeRefused if the pool doesn't hold
+// the target, and changes nothing if that's already so. A tombstone keeps
+// what it excluded.
+type (
+	Exclude struct {
+		Node   string
+		Target string
+		Origin node.Origin
+	}
+	Include struct {
+		Node   string
+		Target string
+		Origin node.Origin
+	}
+)
 
 // SetKeepHistory sets the Hub's history setting, "Keep history for N
 // days", from Origin: Days, or KeepForever. It's answered with
@@ -257,7 +268,8 @@ func (MakeCode) event()         {}
 func (RevokeCode) event()       {}
 func (Enroll) event()           {}
 func (Rename) event()           {}
-func (Retarget) event()         {}
+func (Exclude) event()          {}
+func (Include) event()          {}
 func (SetKeepHistory) event()   {}
 func (SignIn) event()           {}
 func (RefuseSignIn) event()     {}
@@ -285,9 +297,10 @@ type NotSent struct{ Node, ID string }
 type DeleteRegistrations struct{ Node string }
 
 // RetireRunners asks the Hub to apply registration.RunnersOutdated for a
-// node: its runners were minted for a target it no longer has, so the
-// records retire them, as they do after a label change.
-type RetireRunners struct{ Node string }
+// node: its runners in Target, which it no longer serves, or every one of
+// them if Target is empty, as when its agent can't share the Hub's
+// targets. The records retire them, as they do after a label change.
+type RetireRunners struct{ Node, Target string }
 
 // AnswerRemoved answers a tombstone's connection with "removed", which
 // the agent applies as node.Removed, and then ends the connection. Lost
@@ -317,7 +330,7 @@ type Store struct{ Entry Entry }
 type Prune struct{ Before time.Time }
 
 // RunnerVersionRefused reports that a node's refusal entry was stored:
-// GitHub refused Version on the node's target. The Hub applies it as
+// GitHub refused Version on a node that serves Target. The Hub applies it as
 // runnerapp.Refused.
 type RunnerVersionRefused struct{ Node, Target, Version string }
 
@@ -329,8 +342,8 @@ type Acknowledge struct {
 }
 
 // Enrolled accepts a machine's enrollment: it's now node Node, named
-// Name, with Target as its target.
-type Enrolled struct{ Node, Name, Target string }
+// Name.
+type Enrolled struct{ Node, Name string }
 
 // EnrollRefused refuses an enrollment with the code whose secret hashes
 // to Hash, naming the rule. Nothing is saved.

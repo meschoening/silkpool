@@ -36,6 +36,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/meschoening/silkpool/internal/assign"
 	"github.com/meschoening/silkpool/internal/hubstore"
 	"github.com/meschoening/silkpool/internal/node"
 	"github.com/meschoening/silkpool/internal/pool"
@@ -64,7 +65,8 @@ type ListRunners struct{ Target string }
 
 // CheckTargets asks GitHub whether the Hub can still see the targets of
 // the connection with Account, and whether they may serve a public
-// repository. It returns pool.TargetLost for each target it has positive
+// repository, those the operator removed that still hold a registration
+// among them. It returns pool.TargetLost for each target it has positive
 // evidence the Hub no longer sees, and pool.TargetRegained for each lost
 // target it sees again; pool.TargetRefused for each target that may now
 // serve a public repository, and pool.TargetServed for each refused one
@@ -163,6 +165,11 @@ type Hub struct {
 	lookingUp    map[string]string
 	lookedUpOnce map[string]bool
 	jobsKept     map[string][]chan struct{}
+	// What the Hub knows of the waiting jobs beside their reads (share.go,
+	// assign.Queue): the runners that took a job since its target was read,
+	// and the jobs a runner has listened for in vain.
+	taken []assign.Taken
+	tried map[assign.Attempt]time.Time
 	// enrolling is the enrollment being applied, which its effects
 	// answer.
 	enrolling *enrollment
@@ -239,6 +246,7 @@ func (h *Hub) Run(ctx context.Context) error {
 	h.compare()
 	h.readJobs()
 	for h.err == nil {
+		h.moveSlots()
 		select {
 		case <-ctx.Done():
 			return nil
@@ -322,14 +330,16 @@ func (h *Hub) History(ctx context.Context) ([]hubstore.HistoryEntry, error) {
 }
 
 // HistoryPage returns the page of the Hub's history q picks, newest
-// first, read on the loop's goroutine.
-func (h *Hub) HistoryPage(ctx context.Context, q hubstore.HistoryQuery) (hubstore.HistoryPage, error) {
+// first, and the Hub's state as of the same commit, both read at once on
+// the loop's goroutine. The caller must treat the state as read-only.
+func (h *Hub) HistoryPage(ctx context.Context, q hubstore.HistoryQuery) (hubstore.HistoryPage, hubstore.Hub, error) {
 	var page hubstore.HistoryPage
+	var state hubstore.Hub
 	var err error
-	if !h.query(ctx, func() { page, err = h.store.HistoryPage(q) }) {
-		return hubstore.HistoryPage{}, ErrStopped
+	if !h.query(ctx, func() { page, err = h.store.HistoryPage(q); state = h.store.Hub() }) {
+		return hubstore.HistoryPage{}, hubstore.Hub{}, ErrStopped
 	}
-	return page, err
+	return page, state, err
 }
 
 // apply applies e through the store, then carries out its effects, and
@@ -342,6 +352,7 @@ func (h *Hub) applyThen(e hubstore.Event, first func([]hubstore.Effect)) []hubst
 	if h.err != nil {
 		return nil
 	}
+	before := h.store.Hub().Records
 	effects, err := h.store.Apply(e, h.c.Now())
 	if err != nil {
 		h.err = err
@@ -353,6 +364,9 @@ func (h *Hub) applyThen(e hubstore.Event, first func([]hubstore.Effect)) []hubst
 		return nil
 	}
 	h.logged("applied an event", "event", e)
+	if reported(e) {
+		h.took(before)
+	}
 	if first != nil {
 		first(effects)
 	}
@@ -382,7 +396,7 @@ func (h *Hub) carry(eff hubstore.Effect) {
 			h.send(eff.Node, node.GrantFailed{Slot: eff.Slot, Reason: node.GitHubUnavailable, Detail: "the Hub lost the runner's JIT config"})
 			return
 		}
-		h.send(eff.Node, wire.Granted{Slot: eff.Slot, Runner: eff.Runner, JITConfig: config, Desktop: eff.Desktop})
+		h.send(eff.Node, wire.Granted{Slot: eff.Slot, Runner: eff.Runner, JITConfig: config, Target: eff.Target, Desktop: eff.Desktop})
 	case registration.GrantFailed:
 		h.send(eff.Node, node.GrantFailed{Slot: eff.Slot, Reason: eff.Reason, Detail: eff.Detail})
 	case registration.Retired:
@@ -559,15 +573,16 @@ func newlyStale(then, now hubstore.Hub, target string) bool {
 	return false
 }
 
-// checkTargets checks the targets of each connection that has any,
-// unless a check of them is still out.
+// checkTargets checks the targets of each connection that has any, those
+// the operator removed that still hold a registration included, unless a
+// check of them is still out.
 func (h *Hub) checkTargets() {
 	if h.c.GitHub == nil {
 		return
 	}
 	state := h.store.Hub()
 	for _, c := range state.Connections {
-		has := slices.ContainsFunc(state.Targets, func(t hubstore.Target) bool { return t.Connection == c.Account })
+		has := slices.ContainsFunc(slices.Concat(state.Targets, state.Dropped), func(t hubstore.Target) bool { return t.Connection == c.Account })
 		if has && !h.checking[c.Account] {
 			h.checking[c.Account] = true
 			h.github(CheckTargets{Account: c.Account})

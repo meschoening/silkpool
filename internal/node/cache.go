@@ -2,7 +2,6 @@ package node
 
 import (
 	"errors"
-	"maps"
 	"slices"
 	"time"
 
@@ -14,8 +13,8 @@ import (
 // availability keeps the setting the operator chose. The node tells the
 // agent what the slots get, the setting with the targets it serves, as
 // one ApplyCache, and the agent brings the folders in line once every
-// slot is idle: there's one for each target served, which the target's
-// slots share, and a folder of a target the node no longer serves is
+// slot is idle: there's one for each target served, which every slot
+// that runs one of its jobs uses, and a folder of a target the node no longer serves is
 // deleted before any other target's next job. The cache is deleted once
 // it's off, emptied when the operator asks, and evicted down to its cap.
 // The agent reports what it did as CacheTidied.
@@ -68,17 +67,15 @@ func (c Cache) Emptying() bool { return c.Empties > c.Emptied }
 // slot prepared after it gets this cache: a folder of a target not
 // served any more is deleted first, once every slot is idle, since every
 // slot runs as the one service account. A cache that's off, or a node
-// without a target, has none.
+// that serves no target, has none.
 //
-// Targets are every target a slot of the node serves: a slot within its
-// slot limit, or one above it still occupied. Target is the node's own,
-// and SlotTargets the slots that serve another (TargetOf).
+// Targets are every target the node serves, and any other a runner it
+// hosts is registered in, whose job still uses its folder. A runner gets
+// the folder of its own (StartListener.Target).
 type ApplyCache struct {
-	Cache       availability.Cache
-	Targets     []string
-	Target      string
-	SlotTargets []SlotTarget
-	Empties     int64
+	Cache   availability.Cache
+	Targets []string
+	Empties int64
 }
 
 func (ApplyCache) effect() {}
@@ -87,54 +84,19 @@ func (ApplyCache) effect() {}
 // serves a target whose jobs fill it.
 func (c ApplyCache) Wanted() bool { return c.Cache.On && len(c.Targets) > 0 }
 
-// TargetOf returns the target whose folder slot gets: the one
-// SlotTargets give it, or else the node's own, or none.
-func (c ApplyCache) TargetOf(slot int) string {
-	for _, t := range c.SlotTargets {
-		if t.Slots.Has(slot) {
-			return t.Target
-		}
-	}
-	if c.Target != "" || len(c.Targets) == 0 {
-		return c.Target
-	}
-	return c.Targets[0]
-}
-
-// served returns the targets n's slots serve, which have a cache folder
-// each while it's on, and the slots that serve another than the node's
-// own (TargetOf): the slots within its slot limit, and any above it
-// still occupied.
-func (n Node) served() ([]string, []SlotTarget) {
-	numbers := map[int]bool{}
-	for i := 1; i <= n.Availability.SlotLimit; i++ {
-		numbers[i] = true
+// cached returns the targets that have a folder in n's cache while it's
+// on: those it serves, in order, then those of runners it still hosts.
+func (n Node) cached() []string {
+	var targets []string
+	for _, t := range n.Targets {
+		targets = append(targets, t.Key)
 	}
 	for _, s := range n.Slots {
-		if s.Phase != Free {
-			numbers[s.Number] = true
-		}
-	}
-	var targets []string
-	var slots []SlotTarget
-	for _, i := range slices.Sorted(maps.Keys(numbers)) {
-		t, _ := n.TargetOf(i)
-		if t == "" {
-			continue
-		}
-		if !slices.Contains(targets, t) {
+		if t := s.Runner.Target; s.Phase == Hosting && t != "" && !slices.Contains(targets, t) {
 			targets = append(targets, t)
 		}
-		if t == n.Target {
-			continue
-		}
-		if j := slices.IndexFunc(slots, func(s SlotTarget) bool { return s.Target == t }); j >= 0 {
-			slots[j].Slots |= SlotsOf(i)
-		} else {
-			slots = append(slots, SlotTarget{Slots: SlotsOf(i), Target: t})
-		}
 	}
-	return targets, slots
+	return targets
 }
 
 // CacheTidied reports that the agent brought the cache folder in line
@@ -151,10 +113,10 @@ type CacheTidied struct {
 func (CacheTidied) event() {}
 
 // cache tells the agent the cache the slots get, as one ApplyCache,
-// whenever the setting, the target or the empties asked for change, and
+// whenever the setting, the targets or the empties asked for change, and
 // as the agent starts while the cache is on or the agent found a folder,
 // since the agent keeps nothing of the setting. While the cache is off,
-// the target doesn't matter to it. A node that enrolls has its cache
+// the targets don't matter to it. A node that enrolls has its cache
 // off, and the wipe before it deleted any folder. It comes before any
 // PrepareSlot of the same Apply, so the slot gets the cache that's now
 // wanted.
@@ -167,13 +129,11 @@ func (a *applying) cache(e Event, before Node) {
 		n.Cache = Cache{Empties: n.Cache.Empties, Emptied: n.Cache.Empties}
 	}
 	on := n.Availability.Cache.On
-	targets, slots := n.served()
-	was, wasSlots := before.served()
-	retargeted := n.Target != before.Target || !slices.Equal(targets, was) || !slices.Equal(slots, wasSlots)
+	targets := n.cached()
 	changed := n.Availability.Cache != before.Availability.Cache ||
-		on && (retargeted || n.Cache.Empties != before.Cache.Empties)
+		on && (!slices.Equal(targets, before.cached()) || n.Cache.Empties != before.Cache.Empties)
 	if changed || started {
-		a.emit(ApplyCache{Cache: n.Availability.Cache, Targets: targets, Target: n.Target, SlotTargets: slots, Empties: n.Cache.Empties})
+		a.emit(ApplyCache{Cache: n.Availability.Cache, Targets: targets, Empties: n.Cache.Empties})
 	}
 }
 

@@ -39,10 +39,13 @@ const CheckMode = "check-exposure"
 type ServiceAccount struct {
 	Name     string
 	UID, GID int
+	// GUID is its GeneratedUID, which the entries that keep it off a
+	// drive name it by.
+	GUID string
 }
 
-// Exposed is a Mac whose exposure check found something outside
-// Silkpool's own that the service account can read, or a folder of the
+// Exposed is a Mac whose exposure check found, on the system drive or in
+// Silkpool's own folders, something that the service account can read, or a folder of the
 // OS's software it can change, or can't show it can't. Every slot fails
 // closed with Slot can see files outside its own, until a check finds
 // nothing.
@@ -53,6 +56,24 @@ type Exposed struct {
 }
 
 func (e *Exposed) Error() string { return e.Detail }
+
+// exposedBy returns the detail of the hit err is, if it's one.
+func exposedBy(err error) (string, bool) {
+	var exposed *Exposed
+	if !errors.As(err, &exposed) {
+		return "", false
+	}
+	return exposed.Detail, true
+}
+
+// checkAlone is Check, as the service account, for CheckExposure.
+func (s *Slots) checkAlone(ctx context.Context) error {
+	a, err := s.Account(ctx)
+	if err != nil {
+		return err
+	}
+	return s.Check(ctx, a)
+}
 
 const (
 	// checkBound is how long the exposure check's job may take: it only
@@ -112,6 +133,11 @@ func (s *Slots) surveyAs(ctx context.Context, a ServiceAccount) (exposure.Report
 		}
 		skip = append(skip, p)
 	}
+	mounts, err := exposure.Mounts()
+	if err != nil {
+		return exposure.Report{}, err
+	}
+	skip = append(skip, exposure.Away(mounts)...)
 	return s.runHelper(ctx, a, exposure.Request{Walk: roots, Skip: skip}, s.surveyBound)
 }
 
@@ -154,8 +180,8 @@ func (s *Slots) readSurvey(a ServiceAccount) (survey, error) {
 // Check runs the Mac's exposure check as a, the service account, in a
 // launchd job with its slots' jobs' settings, so that it sees what a job
 // would. It probes, as a, each entry at the top of the file system
-// outside the OS folders, each home in /Users, each volume in /Volumes,
-// and Silkpool's state, logs, runner installs and jobs' output folder
+// outside the OS folders, each home in /Users, each folder in /Volumes
+// that no volume is mounted at, and Silkpool's state, logs, runner installs and jobs' output folder
 // (exposure.View). a may enter the output folder, to write its jobs'
 // output, but not list it: a check that can list it reports it. So it
 // may enter, but not list, the cache's folders above its own (#381),
@@ -167,7 +193,9 @@ func (s *Slots) readSurvey(a ServiceAccount) (survey, error) {
 // It returns nil if a can see and change none of them; an *Exposed naming
 // the first it found; or another error, when the survey hasn't
 // succeeded, or was of another account, or the job can't run. Each fails
-// every slot closed.
+// every slot closed. The attached drives it blocks, and what it finds
+// there closes nothing, whether the check passes or not (checkDrives, ADR
+// 0027).
 func (s *Slots) Check(ctx context.Context, a ServiceAccount) error {
 	sv, err := s.readSurvey(a)
 	if err != nil {
@@ -190,6 +218,7 @@ func (s *Slots) Check(ctx context.Context, a ServiceAccount) error {
 	if err != nil {
 		return fmt.Errorf("the exposure check couldn't run: %w", err)
 	}
+	s.checkDrives(ctx, a)
 	if hits := exposure.Hits(rep.Visible, sv.Report); len(hits) > 0 {
 		return &Exposed{Detail: exposure.Detail(hits), Hits: hits}
 	}
@@ -210,14 +239,19 @@ func (s *Slots) Check(ctx context.Context, a ServiceAccount) error {
 // from another plist fails the check, and is left. bound limits the job:
 // one still running then is killed. It fails unless the job ends with 0,
 // and its report reads whole, as a's. Checks and surveys take turns, since
-// they share the job: one waits for another's to end. The account-wide
+// they share the job: one waits for another's to end. The drive check's
+// looks have a job of their own (driveLabel). The account-wide
 // clean, which kills every process of a, waits for the job too.
 func (s *Slots) runHelper(ctx context.Context, a ServiceAccount, req exposure.Request, bound time.Duration) (exposure.Report, error) {
 	s.use.RLock()
 	defer s.use.RUnlock()
-	s.checking.Lock()
-	defer s.checking.Unlock()
 	var rep exposure.Report
+	label := s.driveLabel()
+	if len(req.Look) == 0 {
+		s.checking.Lock()
+		defer s.checking.Unlock()
+		label = s.checkLabel()
+	}
 	arg, err := json.Marshal(req)
 	if err != nil {
 		return rep, err
@@ -225,7 +259,6 @@ func (s *Slots) runHelper(ctx context.Context, a ServiceAccount, req exposure.Re
 	if err := s.jobsFolder(); err != nil {
 		return rep, err
 	}
-	label := s.checkLabel()
 	plist := filepath.Join(s.jobs(), label+".plist")
 	if err := s.unload(ctx, label, plist); err != nil {
 		return rep, fmt.Errorf("the check's job: %w", err)
@@ -538,68 +571,6 @@ func openPlace(path string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), path), nil
 }
 
-// readView reads the folders whose entries the read check probes: the
-// top of the file system, /Users and /Volumes, where it marks macOS's
-// own system volumes (markSystemVolumes).
-func readView() (exposure.View, error) {
-	var v exposure.View
-	var err error
-	for _, read := range []struct {
-		dir  string
-		into *[]exposure.Entry
-	}{{"/", &v.Top}, {"/Users", &v.Users}, {"/Volumes", &v.Volumes}} {
-		if *read.into, err = entries(read.dir); err != nil {
-			return v, err
-		}
-	}
-	return v, markSystemVolumes("/Volumes", v.Volumes, apfsList)
-}
-
-// markSystemVolumes marks each entry of dir, /Volumes, vols, where one of
-// macOS's own system volumes is mounted (exposure.SystemVolume): an entry
-// that isn't a link, and that statfs finds is the mount point of an APFS
-// volume, whose role and container list, which it reads only then,
-// shows is one of them. Any other entry it leaves, so the read check
-// probes it: one statfs can't read, one that isn't a mount point, or
-// whatever's mounted there.
-func markSystemVolumes(dir string, vols []exposure.Entry, list func() ([]byte, error)) error {
-	devices := map[int]string{}
-	for i, e := range vols {
-		if e.Link {
-			continue
-		}
-		p := filepath.Join(dir, e.Name)
-		var st unix.Statfs_t
-		if unix.Statfs(p, &st) != nil || unix.ByteSliceToString(st.Mntonname[:]) != p ||
-			unix.ByteSliceToString(st.Fstypename[:]) != "apfs" {
-			continue
-		}
-		if dev, ok := strings.CutPrefix(unix.ByteSliceToString(st.Mntfromname[:]), "/dev/"); ok {
-			devices[i] = dev
-		}
-	}
-	if len(devices) == 0 {
-		return nil
-	}
-	var root unix.Statfs_t
-	if err := unix.Statfs("/", &root); err != nil {
-		return &os.PathError{Op: "statfs", Path: "/", Err: err}
-	}
-	boot, _ := strings.CutPrefix(unix.ByteSliceToString(root.Mntfromname[:]), "/dev/")
-	b, err := list()
-	if err != nil {
-		return err
-	}
-	containers, err := exposure.ParseAPFSList(b)
-	if err != nil {
-		return err
-	}
-	for i, dev := range devices {
-		vols[i].System = exposure.SystemVolume(dev, boot, containers)
-	}
-	return nil
-}
-
 // apfsList returns what diskutil apfs list -plist prints: the Mac's APFS
 // containers and their volumes.
 func apfsList() ([]byte, error) {
@@ -615,25 +586,18 @@ func apfsList() ([]byte, error) {
 	return out, nil
 }
 
-// entries returns the entries in dir, each with whether it's a link.
-func entries(dir string) ([]exposure.Entry, error) {
-	des, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	var list []exposure.Entry
-	for _, e := range des {
-		list = append(list, exposure.Entry{Name: e.Name(), Link: e.Type()&os.ModeSymlink != 0})
-	}
-	return list, nil
-}
-
 // macWalkRoots returns the folders the survey walks, from the Mac's
-// /usr/share/firmlinks.
+// /usr/share/firmlinks, but one that another drive is mounted over, which
+// closes no slot (ADR 0027).
 func macWalkRoots() ([]string, error) {
 	b, err := os.ReadFile("/usr/share/firmlinks")
 	if err != nil {
 		return nil, err
 	}
-	return exposure.WalkRoots(string(b))
+	roots, err := exposure.WalkRoots(string(b))
+	if err != nil {
+		return nil, err
+	}
+	mounts, err := exposure.Mounts()
+	return slices.DeleteFunc(roots, func(p string) bool { return exposure.Elsewhere(mounts, p) }), err
 }

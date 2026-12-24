@@ -178,6 +178,23 @@ func (p *Panel) desktopForget(w http.ResponseWriter, r *http.Request) {
 		func(control.Reply) string { return wording.DesktopForgotten })
 }
 
+// allowDrive allows for jobs the open drive whose notice the panel
+// showed, by its volume's ID, with its letter and label as the notice
+// named it (ADR 0027). The node refuses it as stale if that drive isn't
+// attached any more, or another is in its place, so the button never
+// allows a drive it didn't name.
+func (p *Panel) allowDrive(w http.ResponseWriter, r *http.Request) {
+	d := availability.AllowedDrive{ID: r.PostFormValue("id"), Name: r.PostFormValue("name"), Label: r.PostFormValue("label")}
+	if d.ID == "" {
+		http.Error(w, "Allow for jobs names the drive the panel showed.", http.StatusBadRequest)
+		return
+	}
+	p.deliverSaying(w, r, func(ctx context.Context) (control.Reply, error) {
+		return p.send.Command(ctx, availability.AllowDrive{Drive: d})
+	},
+		func(control.Reply) string { return wording.DriveAllowedNow(d) })
+}
+
 // revision is the node's revision the form was read at.
 func revision(r *http.Request) int64 {
 	v, _ := strconv.ParseInt(r.PostFormValue("revision"), 10, 64)

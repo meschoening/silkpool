@@ -80,15 +80,32 @@ type Slots struct {
 	idRange [2]int
 	// What the exposure check and the survey read, which tests replace:
 	// view reads the folders whose entries the read check probes
-	// (readView), and walkRoots the folders the survey walks
-	// (macWalkRoots).
+	// (readView), attached the attached drives (readAttached), and
+	// walkRoots the folders the survey walks (macWalkRoots); and block,
+	// which puts an entry on a drive (putBlock), and ownership, which turns
+	// the ownership of the volume on a device on or off (setOwnership).
 	view      func() (exposure.View, error)
+	attached  func(needs []string) (drives []exposure.Drive, unread []exposure.Drive, err error)
 	walkRoots func() ([]string, error)
+	block     func(a ServiceAccount, mount string, b exposure.Block) error
+	ownership func(ctx context.Context, device string, on bool) error
+	// servedBy is Account, for the checks an allow or a block asks for,
+	// and unblock takes what the ledger records off the drives
+	// (exposure.Unblock). Only tests replace either.
+	servedBy func(ctx context.Context) (ServiceAccount, error)
+	unblock  func(ledger []exposure.Blocked, disown func(exposure.Mount, string) error) (left []exposure.Blocked, err error)
+	// drives is what the latest exposure check found on the attached
+	// drives (checkDrives).
+	drives drivesState
 	// checkBound and surveyBound are how long the exposure check's job may
 	// run, and the survey's.
 	checkBound, surveyBound time.Duration
+	// drivesBound is how long a check waits for the attached drives', or
+	// 0 for drivesBound's. Only tests set it.
+	drivesBound time.Duration
 	// checking keeps the check's one launchd job to one check or survey at
-	// a time, from loading it until its report is read, and surveying
+	// a time, from loading it until its report is read, and drives.checking
+	// the drive check's; and surveying
 	// keeps Ready's surveys and Resurvey to one at a time, from reading
 	// the latest survey until a new one is saved.
 	checking, surveying sync.Mutex
@@ -137,7 +154,7 @@ type Slots struct {
 	// cache is what the slots know of the node's cache (#381).
 	cache cacheState
 	// authorized is the node's list of authorized users (ADR 0021).
-	authorized authorizedList
+	authorized authorizedLists
 }
 
 // commandBound is how long each command the slots run may take: dscl,
@@ -156,7 +173,9 @@ func Open(_ context.Context, l Layout) (*Slots, error) {
 		atSpool:     "/usr/lib/cron/jobs",
 		idRange:     [2]int{roleaccount.First, roleaccount.Last},
 		view:        readView,
+		attached:    readAttached,
 		walkRoots:   macWalkRoots,
+		ownership:   setOwnership,
 		children:    listChildren,
 		program:     programOf,
 		checkBound:  checkBound,
@@ -203,6 +222,9 @@ func Open(_ context.Context, l Layout) (*Slots, error) {
 		return roleaccount.Ensure(ctx, s.machine, spec, l, keep)
 	}
 	s.ids = s.accountIDs
+	s.block = s.putBlock
+	s.servedBy = s.Account
+	s.unblock = exposure.Unblock
 	return s, nil
 }
 
@@ -241,7 +263,7 @@ func (s *Slots) Close() error { return nil }
 // fails if it can't. Start fails if the job doesn't load, and then
 // deletes the config file, the output file and the plist. The
 // account-wide clean waits for a Start, and a Start for the clean.
-func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.Value, containers bool, desktop string) error {
+func (s *Slots) Start(ctx context.Context, n int, runner, target string, config secret.Value, containers bool, desktop string) error {
 	if err := checkRunner(runner); err != nil {
 		return err
 	}
@@ -251,13 +273,13 @@ func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.V
 		return err
 	}
 	if desktop != "" {
-		return s.startDesktop(ctx, n, runner, config, containers)
+		return s.startDesktop(ctx, n, runner, target, config, containers)
 	}
 	uid, gid, err := s.ids(ctx)
 	if err != nil {
 		return fmt.Errorf("can't find the service account: %w", err)
 	}
-	cache, err := s.cacheStart(n, containers)
+	cache, err := s.cacheStart(n, target, containers)
 	if err != nil {
 		return err
 	}

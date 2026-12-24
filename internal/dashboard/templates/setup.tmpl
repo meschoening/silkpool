@@ -65,7 +65,7 @@
 {{- if $n.Organization}}
 <p>Choose the runner group whose repositories this pool serves. Silkpool never creates or edits runner groups.</p>
 {{- else}}
-<p>Silkpool serves none of the installed repositories until you add them here. Nodes register their runners in a target.</p>
+<p>Silkpool serves none of the installed repositories until you add them here. Every node serves each target you add.</p>
 {{- end}}
 <form class="su-b" method="post" action="/setup/target">
 <div class="opts">

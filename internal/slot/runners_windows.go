@@ -140,7 +140,7 @@ func (s *Slots) slotFolders(n int) error {
 // A slot runs one runner at a time. Start fails if the service doesn't
 // start, and then deletes the config file. The account-wide clean waits
 // for a Start, and a Start for the clean.
-func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.Value, containers bool, desktop string) error {
+func (s *Slots) Start(ctx context.Context, n int, runner, target string, config secret.Value, containers bool, desktop string) error {
 	if err := checkRunner(runner); err != nil {
 		return err
 	}
@@ -153,7 +153,7 @@ func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.V
 	if err != nil {
 		return err
 	}
-	cache, err := s.cacheStart(n, containers)
+	cache, err := s.cacheStart(n, target, containers)
 	if err != nil {
 		return err
 	}

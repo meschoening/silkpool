@@ -15,29 +15,30 @@ import (
 
 // The job-started hook (ADR 0021), from "Run only authorized GitHub
 // users' jobs on Silkpool nodes" (#412). Each slot's folder holds the
-// hook script and the node's list of authorized users, which the agent
-// writes and the service account can read but not change. Every runner
+// hook script and the node's lists of authorized users, one for each
+// account whose targets it serves, which the agent writes and the service
+// account can read but not change. Every runner
 // is started with authorized.HookVar naming the script (HookEnv), so
 // the runner runs it before any step of each job, and it reads the list
 // as the job starts: a change reaches a runner that's already listening.
 
-// authorizedList is what the slots know of the node's list of
+// authorizedLists is what the slots know of the node's lists of
 // authorized users: the latest the node gave, or none. mu is held while
-// it's written to a slot's folder too, so a runner starting as the list
-// changes gets the new one, whichever comes first.
-type authorizedList struct {
-	mu   sync.Mutex
-	list authorized.List
+// they're written to a slot's folder too, so a runner starting as the
+// lists change gets the new ones, whichever comes first.
+type authorizedLists struct {
+	mu    sync.Mutex
+	lists authorized.Lists
 }
 
-// SetAuthorized keeps list as the node's list of authorized users, which
-// every runner started after it gets, and writes it in every slot's
-// folder there is, where the next job's hook in each reads it. An empty
-// list refuses every job.
-func (s *Slots) SetAuthorized(list authorized.List) error {
+// SetAuthorized keeps lists as the node's lists of authorized users, which
+// every runner started after it gets, and writes them in every slot's
+// folder there is, where the next job's hook in each reads them. With
+// none, every job is refused.
+func (s *Slots) SetAuthorized(lists authorized.Lists) error {
 	s.authorized.mu.Lock()
 	defer s.authorized.mu.Unlock()
-	s.authorized.list = authorized.List{Owner: list.Owner, Logins: slices.Clone(list.Logins)}
+	s.authorized.lists = slices.Clone(lists)
 	slots, err := names(filepath.Join(s.Root, "slots"))
 	if err != nil {
 		return fmt.Errorf("can't read the slots' folder: %w", err)
@@ -51,14 +52,14 @@ func (s *Slots) SetAuthorized(list authorized.List) error {
 		if fi, err := os.Lstat(s.Folder(n)); err != nil || !fi.IsDir() {
 			continue
 		}
-		if err := s.writeList(n, list); err != nil {
+		if err := s.writeLists(n, lists); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// writeHook writes slot n's hook script and list, as each runner starts
+// writeHook writes slot n's hook script and lists, as each runner starts
 // there, before its listener can take a job. It refuses a runner root
 // whose path holds a space: the runner runs the hook with the Node.js in
 // it, through a command line it splits at the first space, so the hook
@@ -69,7 +70,7 @@ func (s *Slots) writeHook(n int) error {
 	}
 	s.authorized.mu.Lock()
 	defer s.authorized.mu.Unlock()
-	if err := s.writeList(n, s.authorized.list); err != nil {
+	if err := s.writeLists(n, s.authorized.lists); err != nil {
 		return err
 	}
 	script := authorized.Script(s.hookProgram(), s.listFile(n), s.RunnerRoot(n))
@@ -79,14 +80,14 @@ func (s *Slots) writeHook(n int) error {
 	return nil
 }
 
-func (s *Slots) writeList(n int, list authorized.List) error {
-	if err := s.writeShared(s.listFile(n), list.Format()); err != nil {
-		return fmt.Errorf("can't write slot %d's list of authorized users: %w", n, err)
+func (s *Slots) writeLists(n int, lists authorized.Lists) error {
+	if err := s.writeShared(s.listFile(n), lists.Format()); err != nil {
+		return fmt.Errorf("can't write slot %d's lists of authorized users: %w", n, err)
 	}
 	return nil
 }
 
-// listFile is slot n's list of authorized users.
+// listFile is slot n's lists of authorized users.
 func (l Layout) listFile(n int) string { return filepath.Join(l.Folder(n), authorized.ListFile) }
 
 // HookEnv is the variable every runner of slot n is started with, which

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meschoening/silkpool/internal/assign"
 	"github.com/meschoening/silkpool/internal/availability"
 	"github.com/meschoening/silkpool/internal/github"
 	"github.com/meschoening/silkpool/internal/hubstore"
@@ -109,8 +110,15 @@ type sentCommand struct {
 // connected isn't sent it: "not-connected", nor is a Mac its budget:
 // "no-budget", nor is any node turning running desktop jobs without
 // asking on, or forgetting its desktop account: "desktop-not-local",
-// which only the node itself may do (ADR 0026). Fleet follows it.
+// which only the node itself may do (ADR 0026). Allowing a drive for
+// jobs or blocking it is refused before anything: "drives-not-local",
+// since only the node itself may, and the Hub has no command for it
+// (ADR 0027). Fleet follows it.
 func (o *Ops) Command(ctx context.Context, from node.Origin, name string, e availability.Event) (Command, error) {
+	switch e.(type) {
+	case availability.AllowDrive, availability.BlockDrive:
+		return Command{}, refusalOf(node.ErrDrivesNotLocal)
+	}
 	kind, ok := kindOf(e)
 	if !ok {
 		return Command{}, fmt.Errorf("hubops: %T isn't a command", e)
@@ -360,15 +368,11 @@ func (o *Ops) Fleet(ctx context.Context) (Fleet, error) {
 // the Hub mints its runners.
 func desktopRunsOn(h hubstore.Hub, n pool.Node) string {
 	osName, arch := osArch(n.Platform)
-	if osName == "" || !desktopOn(n) {
+	if osName == "" || !assign.DesktopOn(n) {
 		return ""
 	}
 	return fmt.Sprintf("runs-on: [%s, %s, %s]", github.DesktopLabel(h.Settings.PoolLabel), osName, arch)
 }
-
-// desktopOn reports whether n's desktop jobs are on, as it last reported
-// them.
-func desktopOn(n pool.Node) bool { return n.Mirror.Enrolled && n.Mirror.Availability.Desktop.On }
 
 // runsOn returns n's runs-on line, or empty until it has connected.
 func runsOn(h hubstore.Hub, n pool.Node) string {

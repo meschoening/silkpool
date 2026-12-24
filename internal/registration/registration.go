@@ -30,6 +30,44 @@ type Records struct {
 	Runners []Record
 	// Connected holds each node that's connected, by node ID.
 	Connected map[string]Connection
+	// Slots is what the Hub remembers of each slot of its nodes beyond the
+	// runners it holds records of, which it chooses the slot's next target
+	// by (ADR 0028).
+	Slots map[SlotKey]Slot
+	// Mints holds each target whose latest mint GitHub refused or failed,
+	// by the Hub's key for it: it backs off by itself, so its failures
+	// keep no slot from another target.
+	Mints map[string]Backoff
+}
+
+// A SlotKey names one slot: its node's ID, and its number.
+type SlotKey struct {
+	Node string
+	Slot int
+}
+
+// A Slot is what the Hub remembers of one slot.
+type Slot struct {
+	// Listened is the target of the last runner a report of the node
+	// showed listening or holding a job there, where the slot stays while
+	// no job waits elsewhere.
+	Listened string
+	// Failed reports that GitHub refused or failed the slot's latest mint:
+	// it goes to a target whose mints don't fail next, if there's one.
+	Failed bool
+	// Wanted reports that the node's latest report, on its connection
+	// now, has it On duty with the slot within its slot limit, and Since
+	// is when, while Wanted, the slot was last left with no runner in
+	// service, or zero while it has one.
+	Wanted bool
+	Since  time.Time
+}
+
+// A Backoff is a target's run of failed mints: how many, and the
+// earliest time to try again.
+type Backoff struct {
+	Failed  int
+	RetryAt time.Time
 }
 
 // A Connection is a node's connection to the Hub, as minting sees it.
@@ -77,9 +115,14 @@ type Record struct {
 	// it until its node's report shows it gone. For every other stale
 	// record it's Waiting, and a lost target drops it.
 	Revive Phase
-	// Retiring reports that the Hub is retiring it, after an edit to its
-	// node's labels or target.
+	// Retiring reports that the Hub is retiring it: after an edit to its
+	// node's labels, once its node no longer serves its target, or since
+	// its slot moves to another (Move).
 	Retiring bool
+	// ListeningSince is when a report of its node first showed it
+	// listening, and JobSince when one first showed it holding a job, by
+	// the Hub's clock, or zero.
+	ListeningSince, JobSince time.Time
 	// Deleting reports that a DELETE is out, and Relay that the node
 	// asked for it and waits for the result.
 	Deleting, Relay bool
@@ -112,8 +155,9 @@ type Record struct {
 	// report on that connection counts.
 	EarlierLink bool
 	// Refused reports that GitHub refused its latest DELETE (422): it
-	// counts the runner busy.
-	Refused bool
+	// counts the runner busy. RefusedAt is when it last did.
+	Refused   bool
+	RefusedAt time.Time
 	// Stranding is how far the Hub is with its stranded job: Run is the
 	// job's run and Job its ID, once found. No DELETE is sent while the
 	// cancel is out, so a 204 can't drop the record before the Hub knows
@@ -132,6 +176,17 @@ type Record struct {
 	// CheckAt is when to try again, or zero if no retry is due.
 	Checks  int
 	CheckAt time.Time
+}
+
+// InService reports whether rec's runner is one its slot has, or is about
+// to have: requested or live, and neither being retired nor stopped with
+// its target.
+func (rec Record) InService() bool {
+	switch rec.Phase {
+	case Waiting, Minting, Delivering, Live:
+		return !rec.Retiring && !rec.stopped()
+	}
+	return false
 }
 
 // StrandedAfter is how long a stale record's runner must have been gone,

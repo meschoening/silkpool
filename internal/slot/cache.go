@@ -22,8 +22,8 @@ import (
 
 // The node's cache is in "Offer an opt-in cache folder that outlives
 // jobs, per node and target" (#381), which amends ADR 0005. Each target
-// the node serves has a folder, which every slot serving it shares, and
-// its jobs find as SILKPOOL_CACHE, with the runner's tool cache inside
+// the node serves has a folder, which every slot shares while it runs one
+// of the target's jobs, and its jobs find as SILKPOOL_CACHE, with the runner's tool cache inside
 // it. The reset never touches it. What the node asks of it (ApplyCache)
 // is done while every slot is idle, beside the account-wide clean
 // (cleanIfIdle): a folder of a target the node no longer serves is
@@ -78,9 +78,16 @@ type cacheState struct {
 	// was turned on again meanwhile. The record of the drop outlives the
 	// agent.
 	drops, dropped int
-	// prepared holds, by slot, the targets whose folders the slot was
-	// prepared to get (servedKey), which its runner's start checks.
-	prepared map[int]string
+	// prepared holds, by slot, the cache the slot was last prepared for,
+	// which its runner's start checks (cacheStart).
+	prepared map[int]preparedCache
+}
+
+// A preparedCache is what a slot was prepared for of the cache: its mode
+// (servedMode), and the targets whose folders were made.
+type preparedCache struct {
+	mode    string
+	targets []string
 }
 
 // CacheRoot is the cache's root folder unless the operator names one:
@@ -106,9 +113,11 @@ func desktopIn(root, target string) string {
 	return filepath.Join(root, cacheKey(target), "desktop")
 }
 
-// containersKey ends the key of a slot prepared for a container engine
-// (servedKey).
-const containersKey = "\x00containers"
+// The modes a slot is prepared for (servedMode).
+const (
+	withCache      = "cache"
+	withContainers = "cache and containers"
+)
 
 // storeFolder is the folder of a target's container images, in its folder
 // of the cache, beside data, which a Linux node keeps while containers
@@ -215,17 +224,17 @@ func (s *Slots) dropDone(drops int) error {
 	return nil
 }
 
-// servedKey names what slot n, prepared for w, gets of the cache: its
-// target's folder (TargetOf), and whether with a container engine
+// servedMode names what a slot prepared for w gets of the cache: the
+// folder of its runner's target, and whether with a container engine
 // (#380), whose needs its preparation checked; or nothing.
-func servedKey(w node.ApplyCache, n int) string {
-	if !w.Wanted() {
+func servedMode(w node.ApplyCache) string {
+	switch {
+	case !w.Wanted():
 		return ""
+	case w.Cache.Containers:
+		return withContainers
 	}
-	if w.Cache.Containers {
-		return w.TargetOf(n) + containersKey
-	}
-	return w.TargetOf(n)
+	return withCache
 }
 
 // wantedCache returns the cache the node wants.
@@ -272,23 +281,25 @@ func (s *Slots) TidyCache(ctx context.Context) error {
 	return err
 }
 
-// cacheStart is a runner's start's part of the cache, for slot n,
-// holding use for reading, so no tidy runs meanwhile. It returns what
-// the runner gets of the cache: nothing, unless the node wants a cache.
-// It refuses the start if the slot was prepared for other targets'
-// folders, or none, since its runner may be another target's than the
-// node's now; or if a folder the node no longer serves is still there,
-// which the runner could read. The slot is then reset, and prepared
+// cacheStart is a runner's start's part of the cache, for slot n and a
+// runner registered in target, holding use for reading, so no tidy runs
+// meanwhile. It returns what the runner gets of the cache: its target's
+// folder, or nothing unless the node wants a cache. Any slot may run any
+// target's job, so the folder is chosen here, by the runner's own target,
+// and never another's. It refuses the start if the slot was prepared for
+// another mode of the cache than the node's now; if a folder the node no
+// longer serves is still there, which the runner could read; or if the
+// node has stopped serving target. The slot is then reset, and prepared
 // again (cacheReady). It refuses it too unless the runner's mode,
 // containers, as the node recorded it, is the one the slot was prepared
 // for, which its preparation checked (#380): the runner then gets a
 // container engine as its mode says.
-func (s *Slots) cacheStart(n int, containers bool) (servedCache, error) {
+func (s *Slots) cacheStart(n int, target string, containers bool) (servedCache, error) {
 	w := s.wantedCache()
 	s.cache.mu.Lock()
 	prepared, ok := s.cache.prepared[n]
 	s.cache.mu.Unlock()
-	if prepared != servedKey(w, n) || !ok && w.Wanted() || containers != (w.Wanted() && w.Cache.Containers) {
+	if prepared.mode != servedMode(w) || !ok && w.Wanted() || containers != (w.Wanted() && w.Cache.Containers) {
 		return servedCache{}, fmt.Errorf("the node's cache changed since slot %d was prepared, so it's prepared again", n)
 	}
 	strays, err := s.strays(w)
@@ -296,14 +307,43 @@ func (s *Slots) cacheStart(n int, containers bool) (servedCache, error) {
 		return servedCache{}, fmt.Errorf("couldn't read the cache's folder: %w", err)
 	}
 	if len(strays) > 0 {
-		return servedCache{}, fmt.Errorf("the cache of a target slot %d no longer serves is still there, so it's prepared again", n)
+		return servedCache{}, fmt.Errorf("the cache of a target the node no longer serves is still there, so slot %d is prepared again", n)
 	}
-	c := s.servedFor(w, n)
-	if w.Wanted() && w.TargetOf(n) != "" && c.folder == "" {
+	c, err := s.servedTo(w, n, target)
+	if err != nil {
+		return servedCache{}, err
+	}
+	if w.Wanted() && c.folder == "" {
 		return servedCache{}, fmt.Errorf("slot %d's cache folder isn't there, so it's prepared again", n)
 	}
 	c.containers = containers && c.folder != ""
 	return c, nil
+}
+
+// servedTo returns target's folder of the cache w, for its runner about
+// to start in slot n, or nothing if there's no cache or the folder isn't
+// there. The node may have begun to serve target since the slot was
+// prepared, which made no folder for it: it's made now.
+func (s *Slots) servedTo(w node.ApplyCache, n int, target string) (servedCache, error) {
+	if !w.Wanted() {
+		return servedCache{}, nil
+	}
+	if !slices.Contains(w.Targets, target) {
+		return servedCache{}, fmt.Errorf("the node no longer serves the target of slot %d's runner, so it's prepared again", n)
+	}
+	s.cache.mu.Lock()
+	made := slices.Contains(s.cache.prepared[n].targets, target)
+	s.cache.mu.Unlock()
+	c := s.servedIn(w, target)
+	if c.folder != "" || made {
+		return c, nil
+	}
+	s.account.Lock()
+	defer s.account.Unlock()
+	if err := s.ensureCache(w); err != nil {
+		return servedCache{}, fmt.Errorf("couldn't make the cache's folder: %w", err)
+	}
+	return s.servedIn(w, target), nil
 }
 
 // canMakeRoot refuses root, a root the cache is to move to, unless
@@ -335,19 +375,6 @@ func cacheEnv(folder string) []string {
 type servedCache struct {
 	folder, key, root string
 	containers        bool
-}
-
-// servedFor returns what slot n's runner gets of the cache w: its
-// target's folder (TargetOf), while the node wants a cache and the
-// folder is there in the root the cache lives in. A runner started just
-// after the slot's target changed, whose slot was prepared for the last
-// one, gets none.
-func (s *Slots) servedFor(w node.ApplyCache, n int) servedCache {
-	target := w.TargetOf(n)
-	if !w.Wanted() || target == "" {
-		return servedCache{}
-	}
-	return s.servedIn(w, target)
 }
 
 // servedIn returns target's folder of the cache w, if it's there.
@@ -875,13 +902,13 @@ func (s *Slots) cacheReady(ctx context.Context, n int) error {
 	s.cache.mu.Lock()
 	defer s.cache.mu.Unlock()
 	if s.cache.prepared == nil {
-		s.cache.prepared = map[int]string{}
+		s.cache.prepared = map[int]preparedCache{}
 	}
 	if unchecked {
 		delete(s.cache.prepared, n)
 		return nil
 	}
-	s.cache.prepared[n] = servedKey(w, n)
+	s.cache.prepared[n] = preparedCache{servedMode(w), w.Targets}
 	return nil
 }
 

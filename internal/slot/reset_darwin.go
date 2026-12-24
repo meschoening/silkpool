@@ -807,7 +807,9 @@ func lsDeleteResult(out []byte, err error) error {
 //
 // It refuses, and deletes nothing, while any slot's job or the exposure
 // check's is loaded, or a process holds the account's UID, or the
-// ledger's ID, as its effective, real or saved UID. Then, for an account
+// ledger's ID, as its effective, real or saved UID. Then it takes the
+// entries that keep the account off the attached drives off them
+// (unblockDrives, ADR 0027). Then, for an account
 // its record proves Silkpool's, it deletes what the account leaves on the
 // Mac outside Silkpool's folders, which only its name, UID and
 // GeneratedUID show are its own, while its record can still show the
@@ -847,7 +849,7 @@ func (s *Slots) DeleteAccount(ctx context.Context) (skipped []string, err error)
 	if err != nil {
 		return nil, err
 	}
-	labels := []string{s.checkLabel()}
+	labels := []string{s.checkLabel(), s.driveLabel()}
 	for _, n := range slots {
 		labels = append(labels, s.JobLabel(n))
 	}
@@ -870,6 +872,9 @@ func (s *Slots) DeleteAccount(ctx context.Context) (skipped []string, err error)
 		}
 	}
 	if err := s.waitNoneHold(ctx, a.held...); err != nil {
+		return nil, err
+	}
+	if err := runSteps([]step{{"take its entries off the attached drives", func() error { return s.unblockDrives(ctx) }}}); err != nil {
 		return nil, err
 	}
 	if a.proven {

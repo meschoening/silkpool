@@ -66,6 +66,7 @@ const (
 	typeRemove      = "remove"
 	typeSetHubURL   = "set-hub-url"
 	typeDiagnostics = "diagnostics"
+	typeCheckDrives = "check-drives"
 	typeReply       = "reply"
 	typeDone        = "done"
 	typeError       = "error"

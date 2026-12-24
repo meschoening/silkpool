@@ -32,12 +32,10 @@ type ActivityEntry struct {
 }
 
 // Activity returns the page of the Hub's history q picks, newest first.
+// Its entries and its nodes' names are as of one commit, so a page never
+// shows a node's new name without the entry of its renaming.
 func (o *Ops) Activity(ctx context.Context, q hubstore.HistoryQuery) (Activity, error) {
-	page, err := o.c.Hub.HistoryPage(ctx, q)
-	if err != nil {
-		return Activity{}, err
-	}
-	h, err := o.state(ctx)
+	page, h, err := o.c.Hub.HistoryPage(ctx, q)
 	if err != nil {
 		return Activity{}, err
 	}

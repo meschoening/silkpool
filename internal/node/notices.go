@@ -75,6 +75,18 @@ const (
 	// which clears once the agent has it, or when the node goes on duty,
 	// whose slots then show NoFullDiskAccess themselves.
 	NoticeFullDiskAccess
+	// NoticeOpenDrive: an open drive is attached, which jobs can read,
+	// since its file system keeps no permissions or it can't be written
+	// to (ADR 0027). It's a condition, about the node, one for each such
+	// drive, which Detail names, and clears once the drive is ejected or
+	// a check no longer finds it open. It closes no slot.
+	NoticeOpenDrive
+	// NoticeReadableEntry: on a drive other than the system drive, the
+	// account can still read an entry after the guard, such as one with
+	// no DACL, which Detail names, with the rest counted (ADR 0027). It's
+	// a condition, about the node, which clears once a check finds each
+	// guarded or gone. It closes no slot.
+	NoticeReadableEntry
 )
 
 func (k NoticeKind) String() string {
@@ -91,6 +103,10 @@ func (k NoticeKind) String() string {
 		return "desktop job left something"
 	case NoticeFullDiskAccess:
 		return "no Full Disk Access"
+	case NoticeOpenDrive:
+		return "open drive"
+	case NoticeReadableEntry:
+		return "readable entry on another drive"
 	}
 	return fmt.Sprintf("NoticeKind(%d)", int(k))
 }
@@ -122,6 +138,12 @@ func (n Node) conditions() []Notice {
 	if n.NoFullDiskAccess && n.Availability.Intent != availability.OnDuty {
 		notices = append(notices, Notice{Kind: NoticeFullDiskAccess})
 	}
+	for _, d := range n.Drives.Open {
+		notices = append(notices, Notice{Kind: NoticeOpenDrive, Detail: d})
+	}
+	if d := n.Drives.Readable; d != "" {
+		notices = append(notices, Notice{Kind: NoticeReadableEntry, Detail: d})
+	}
 	for _, s := range n.Slots {
 		if s.Failure.Reason == SlotExposed && !n.wants(s) {
 			notices = append(notices, Notice{Kind: NoticeSlotExposed, Slot: s.Number, Detail: s.Failure.Detail})
@@ -131,6 +153,13 @@ func (n Node) conditions() []Notice {
 		}
 	}
 	return notices
+}
+
+// same reports whether the condition notices c and x are about the same
+// condition: of one kind, about one slot, and, for an open drive, of
+// which there's one for each, naming the same drive.
+func (c Notice) same(x Notice) bool {
+	return c.Kind == x.Kind && c.Slot == x.Slot && (c.Kind != NoticeOpenDrive || c.Detail == x.Detail)
 }
 
 // updateFailed returns the detail of the notice the node shows while
@@ -154,7 +183,7 @@ func (a *applying) settleNotices() {
 	var kept []Notice
 	for _, x := range n.Notices {
 		if x.Kind.Condition() {
-			i := slices.IndexFunc(want, func(c Notice) bool { return c.Kind == x.Kind && c.Slot == x.Slot })
+			i := slices.IndexFunc(want, func(c Notice) bool { return c.same(x) })
 			if i < 0 {
 				continue
 			}

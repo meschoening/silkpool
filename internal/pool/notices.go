@@ -30,6 +30,9 @@ type Notice struct {
 	// Detail is the plain detail: the refusal, for NoticeVersionRefused,
 	// and why the Hub refuses the target, for NoticeTargetRefused.
 	Detail string
+	// ExcludesAll reports, for NoticeNoTarget, that the node excludes
+	// every target of the Hub's, rather than that the Hub has none.
+	ExcludesAll bool
 }
 
 // A NoticeKind is what one of the Hub's notices is about.
@@ -47,8 +50,9 @@ const (
 	// its agent's protocol version. It clears on the next connection the
 	// Hub accepts.
 	NoticeVersionRefused
-	// NoticeNoTarget: the node has no target, so its slots get no
-	// runners. It clears when the node is given one.
+	// NoticeNoTarget: the node serves no target, so its slots get no
+	// runners: it excludes every one of the Hub's, or the Hub has none. It
+	// clears when the node includes one, or the Hub is given one.
 	NoticeNoTarget
 	// NoticeTargetRefused: the target may serve a public repository, so
 	// the Hub refuses it. It clears when the Hub serves it again.
@@ -90,8 +94,8 @@ func (p Pool) Notices() []Notice {
 		if !n.Refused.IsZero() {
 			notices = append(notices, Notice{Kind: NoticeVersionRefused, Node: n.ID, Since: n.Refused, Detail: n.Mismatch.Error()})
 		}
-		if n.Target == "" {
-			notices = append(notices, Notice{Kind: NoticeNoTarget, Node: n.ID})
+		if len(p.Serves(n)) == 0 {
+			notices = append(notices, Notice{Kind: NoticeNoTarget, Node: n.ID, ExcludesAll: len(p.Targets) > 0})
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(p.Targets)) {

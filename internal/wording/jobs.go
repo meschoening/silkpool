@@ -2,6 +2,7 @@ package wording
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -42,4 +43,50 @@ func Unread(c Clock, target string, read time.Time, failed string, failedAt, los
 		return fmt.Sprintf("The Hub hasn't read the jobs of %s yet.", target)
 	}
 	return ""
+}
+
+// A StuckNode is a node that could take a waiting job, but is stuck: it
+// isn't connected, and was last seen at Seen, or, with no Seen, it's
+// Degraded, with Failure, a failure's title.
+type StuckNode struct {
+	Name    string
+	Failure string
+	Seen    time.Time
+}
+
+// StuckJob says that no node can take a waiting job now, and why, from
+// the stuck nodes that could take it, or none if no node matches it: "No
+// node can take it now. win-vm is Degraded: Slot can't start."
+func (c Clock) StuckJob(nodes []StuckNode) string {
+	return "No node can take it now. " + c.stuck(nodes, "it asks")
+}
+
+// StuckJobs says that no node can take n jobs waiting in repository, and
+// why, as StuckJob does, and how long the oldest, queued at queued, has
+// waited: "1 job in acme/app is waiting, and no node can take it.
+// win-vm is Degraded: Slot can't start. Queued 21 min ago."
+func (c Clock) StuckJobs(n int, repository string, nodes []StuckNode, queued time.Time) string {
+	are, them, ask, oldest := "is", "it", "it asks", "Queued"
+	if n > 1 {
+		are, them, ask, oldest = "are", "them", "they ask", "The oldest was queued"
+	}
+	return fmt.Sprintf("%s in %s %s waiting, and no node can take %s. %s %s %s ago.",
+		plural(n, "job"), repository, are, them, c.stuck(nodes, ask), oldest, Duration(c.Now.Sub(queued)))
+}
+
+// stuck says what's wrong with each of nodes, or, with none, that no node
+// carries every label the jobs ask for.
+func (c Clock) stuck(nodes []StuckNode, ask string) string {
+	if len(nodes) == 0 {
+		return fmt.Sprintf("No node carries every label %s for.", ask)
+	}
+	var out []string
+	for _, n := range nodes {
+		if n.Seen.IsZero() {
+			out = append(out, fmt.Sprintf("%s is Degraded: %s.", n.Name, n.Failure))
+		} else {
+			out = append(out, fmt.Sprintf("%s isn't connected, last seen %s ago.", n.Name, Duration(c.Now.Sub(n.Seen))))
+		}
+	}
+	return strings.Join(out, " ")
 }

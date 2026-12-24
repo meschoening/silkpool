@@ -2,6 +2,7 @@ package slot
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,6 +26,9 @@ type Slots struct {
 	// and their runners' memory go through, or nil while there's none:
 	// then the slots hold to no budget, and their runners never ran out.
 	Jobs Jobs
+	// Log is where the slots log what keeps the account's profile loaded,
+	// or nil for slog.Default.
+	Log *slog.Logger
 	// services is the service manager the slots' hosts run under
 	// (winslot.SCM).
 	services Hosts
@@ -65,7 +69,7 @@ type Slots struct {
 	// cache is what the slots know of the node's cache (#381).
 	cache cacheState
 	// authorized is the node's list of authorized users (ADR 0021).
-	authorized authorizedList
+	authorized authorizedLists
 
 	// surveying is held while the shared places are worked out, so that
 	// surveys take turns. resurveying is set while a survey a check
@@ -92,6 +96,9 @@ type Slots struct {
 	// pruning keeps the prunes of the slot hosts' copies to one at a
 	// time.
 	pruning sync.Mutex
+	// drives is what the latest exposure check found on the drives other
+	// than the system drive, which Drives reports once (ADR 0027).
+	drives driveState
 }
 
 // Hosts is what the slots read and ask of their services: winslot.SCM
@@ -145,12 +152,24 @@ type Machine interface {
 	Terminate(pid uint32) error
 	// ProfileLoaded reports whether Windows has sid's profile loaded.
 	ProfileLoaded(sid string) (bool, error)
+	// UnloadProfile tries once to unload sid's registry hives, as reg
+	// unload does, which Windows refuses while a program has a key in them
+	// open, and reports whether its _Classes hive was loaded too. HiveUse
+	// looks for what holds them, and returns what it could read with an
+	// error naming what it couldn't.
+	UnloadProfile(sid string) (classes bool, err error)
+	HiveUse(sid string) (HiveUse, error)
 	// RecycleBins returns sid's own folders in the Recycle Bins of the
 	// machine's fixed drives, $Recycle.Bin\<sid>, that are there.
 	RecycleBins(sid string) ([]string, error)
 	// Sweep empties the shared places of what sid owns
 	// (winexposure.Sweep).
 	Sweep(ctx context.Context, sid string, places []winexposure.Place) error
+	// Unguard takes the guards that deny sid off places, as the guard
+	// ledger records them, with the copies of them what was made below
+	// since inherited (winexposure.UnguardTree): those on a drive the
+	// operator allowed for jobs (ADR 0027).
+	Unguard(ctx context.Context, sid string, places []winexposure.Place) error
 }
 
 // Bounds of the reset and the clean on a node.
@@ -159,9 +178,18 @@ const (
 	// end its job: it waits up to 30 s for the job to empty.
 	hostWait = time.Minute
 	// profileWait is how long Windows may take to unload the account's
-	// profile once nothing of the account runs.
+	// profile once nothing of the account runs, before the clean tries to
+	// unload it itself.
 	profileWait = time.Minute
 )
+
+// logger is where the slots log, slog's default unless Log is set.
+func (s *Slots) logger() *slog.Logger {
+	if s.Log == nil {
+		return slog.Default()
+	}
+	return s.Log
+}
 
 // Open returns the slots l lays out, on this machine.
 func Open(l Layout) *Slots {

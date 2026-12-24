@@ -70,9 +70,9 @@ func (s *Slots) makeCacheRoot(root string) error {
 //     the survey would find a folder there the account can enter but not
 //     list, which fails every slot closed (ADR 0017).
 //
-// A root on another volume is reached through /Volumes, whose volumes the
-// exposure check probes: the volume's own folder must keep the account
-// from listing it, as the check asks of every volume.
+// A root on another volume the account reaches through the volume's top
+// folder, which the exposure check then lets it pass through, and keeps
+// it off everything else there (exposure.Drive.Way, #510).
 func checkCacheRoot(root string) error {
 	if slices.ContainsFunc(exposure.ChangeRoots, func(dir string) bool { return root == dir || strings.HasPrefix(root, dir+"/") }) {
 		return fmt.Errorf("%s is in a folder of the OS's software, where the exposure check would fail every slot: name a new folder elsewhere, such as /Library/SilkpoolCache", root)

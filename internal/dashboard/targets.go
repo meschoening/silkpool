@@ -10,8 +10,8 @@ import (
 
 // Targets, as variant A of "Prototype the Hub dashboard" has it, with
 // the rules of "Define the registration scope model and labels":
-// each target's kind, App and nodes, the default for new nodes, Remove,
-// refused while a node uses it, an organization target's repositories,
+// each target's kind, App and the nodes that serve it, every one but
+// those that exclude it, Remove, an organization target's repositories,
 // and a runs-on line per OS and architecture among its nodes. "Add a
 // target…" lists what each GitHub connection offers, with what Silkpool
 // can't serve shown disabled and why. The pool label follows, with its
@@ -37,7 +37,7 @@ type targetsPage struct {
 	Renaming bool
 	Draft    string
 	// Refusal is why the last form was refused, shown where RefusedIn
-	// says: a target's key, "add" or "pool".
+	// says: "remove", "add" or "pool".
 	Refusal   string
 	RefusedIn string
 	// Waiting are the jobs waiting for the pool, and Unread what keeps
@@ -53,8 +53,10 @@ type waitingRow struct {
 	Title, URL, Where string
 	// Meta is its runs-on and when it was queued.
 	Meta string
+	// Stuck says that no node can take it now, and why, or is empty.
+	Stuck string
 	// Nodes are the nodes that could take it, each with what it's doing,
-	// or None says why none could.
+	// or None says why none could, unless Stuck does.
 	Nodes []string
 	None  string
 }
@@ -62,9 +64,8 @@ type waitingRow struct {
 // A targetRow is one target.
 type targetRow struct {
 	Key, Title string
-	// Meta is its kind, its App, and the nodes that use it.
-	Meta    string
-	Default bool
+	// Meta is its kind, its App, and the nodes that serve it.
+	Meta string
 	// Serves is what an organization target's group serves, or why
 	// GitHub didn't say, in GroupFailed.
 	Serves, GroupFailed string
@@ -165,7 +166,7 @@ func (d *Dashboard) fillWaiting(p *targetsPage, l hubops.JobList) {
 	c := d.hubClock()
 	for _, j := range l.Jobs {
 		row := waitingRow{
-			Title: j.Workflow + " · " + j.Name, URL: j.URL, Where: j.Repository,
+			Title: j.Workflow + " · " + j.Name, URL: j.URL, Where: j.Repository, Stuck: j.StuckLine(c),
 		}
 		if j.Target != j.Repository {
 			row.Where += ", through " + j.Target
@@ -174,8 +175,8 @@ func (d *Dashboard) fillWaiting(p *targetsPage, l hubops.JobList) {
 		for _, n := range j.Nodes {
 			row.Nodes = append(row.Nodes, n.Name+" · "+wording.JobNode(c, n.Intent, n.ResumeAt, n.State, n.Connected))
 		}
-		if len(row.Nodes) == 0 {
-			row.None = "No node of " + j.Target + " carries every label it asks for."
+		if len(row.Nodes) == 0 && (j.Stuck == nil || j.Stuck.Reason != hubops.NoNode) {
+			row.None = "No node that serves " + j.Target + " carries every label it asks for."
 		}
 		p.Waiting = append(p.Waiting, row)
 	}
@@ -188,10 +189,10 @@ func (d *Dashboard) fillWaiting(p *targetsPage, l hubops.JobList) {
 
 // targetRowOf returns how Targets shows t, served through app.
 func targetRowOf(t hubops.Target, app string, c wording.Clock) targetRow {
-	row := targetRow{Key: t.Target, Title: t.Target, Default: t.Default, RunsOn: t.RunsOn, GroupFailed: wording.Sentence(t.GroupFailed)}
-	used := "no nodes yet"
+	row := targetRow{Key: t.Target, Title: t.Target, RunsOn: t.RunsOn, GroupFailed: wording.Sentence(t.GroupFailed)}
+	served := "served by no node"
 	if len(t.Nodes) > 0 {
-		used = "used by " + wording.Nodes(t.Nodes)
+		served = "served by " + wording.Nodes(t.Nodes)
 	}
 	kind := "Repository"
 	if t.Kind == hubops.Organization {
@@ -206,7 +207,7 @@ func targetRowOf(t hubops.Target, app string, c wording.Clock) targetRow {
 		}
 		row.Title = org + " · " + group + " group"
 	}
-	row.Meta = kind + " · " + app + " · " + used
+	row.Meta = kind + " · " + app + " · " + served
 	if !t.Lost.IsZero() {
 		row.Lost = wording.TargetLost(c, t.Lost)
 	}
@@ -230,26 +231,15 @@ func (d *Dashboard) addTarget(w http.ResponseWriter, r *http.Request) {
 	d.targetAnswer(w, r, a, err, targetsPage{Adding: true, Pick: pick, RefusedIn: "add"})
 }
 
-// defaultTarget makes a target the default for new nodes.
-func (d *Dashboard) defaultTarget(w http.ResponseWriter, r *http.Request) {
-	a, ok := d.fleetAccess(w, r)
-	if !ok {
-		return
-	}
-	key := r.PostFormValue("target")
-	_, err := d.ops.SetDefaultTarget(r.Context(), a.origin(), key)
-	d.targetAnswer(w, r, a, err, targetsPage{RefusedIn: key})
-}
-
-// removeTarget removes a target, which is refused while a node uses it.
+// removeTarget removes a target. Its idle runners are retired on every
+// node, and busy ones finish their jobs.
 func (d *Dashboard) removeTarget(w http.ResponseWriter, r *http.Request) {
 	a, ok := d.fleetAccess(w, r)
 	if !ok {
 		return
 	}
-	key := r.PostFormValue("target")
-	_, err := d.ops.RemoveTarget(r.Context(), a.origin(), key)
-	d.targetAnswer(w, r, a, err, targetsPage{RefusedIn: key})
+	_, err := d.ops.RemoveTarget(r.Context(), a.origin(), r.PostFormValue("target"))
+	d.targetAnswer(w, r, a, err, targetsPage{RefusedIn: "remove"})
 }
 
 // poolLabel renames the pool label.

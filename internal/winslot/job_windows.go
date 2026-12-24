@@ -193,7 +193,7 @@ func Programs(name string) ([]string, error) {
 	}
 	var programs []string
 	for _, pid := range pids {
-		p, err := programOf(pid)
+		p, err := ProgramOf(pid)
 		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
 			// It has ended.
 			continue
@@ -231,8 +231,8 @@ func jobPids(job windows.Handle) ([]uint32, error) {
 	}
 }
 
-// programOf returns the full path of the program the process pid runs.
-func programOf(pid uint32) (string, error) {
+// ProgramOf returns the full path of the program the process pid runs.
+func ProgramOf(pid uint32) (string, error) {
 	p, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
 		return "", err

@@ -36,14 +36,17 @@ func Main(args []string, out io.Writer) int {
 }
 
 // Run carries out req as the account it runs as: it probes each of
-// req.Probe for the read check, and walks req.Walk, but req.Skip, for the
-// shared places.
+// req.Probe for the read check, looks at each of req.Look for the drive
+// check, and walks req.Walk, but req.Skip, for the shared places.
 func Run(req Request) Report {
 	rep := Report{UID: os.Getuid()}
 	for _, p := range req.Probe {
 		if visible(p) {
 			rep.Visible = append(rep.Visible, p)
 		}
+	}
+	for _, p := range req.Look {
+		rep.Looked = append(rep.Looked, lookAt(p))
 	}
 	if len(req.Walk) > 0 {
 		var err error
@@ -84,6 +87,17 @@ func visible(path string) bool {
 		f.Close()
 	}
 	return err == nil
+}
+
+// lookAt is what the account it runs as can do at path.
+func lookAt(path string) Look {
+	l := Look{Path: path, List: visible(path), Reach: unix.Access(filepath.Dir(path), unix.X_OK) == nil}
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err == nil {
+		unix.Close(fd)
+	}
+	l.Enter = !errors.Is(err, unix.ENOTDIR) && !errors.Is(err, unix.ELOOP) && unix.Access(path, unix.X_OK) == nil
+	return l
 }
 
 // maxFound is the most shared places, or folders it can't list, a walk

@@ -65,7 +65,7 @@ var filterKinds = map[pool.Filter][]string{
 	pool.FilterJobs:        {"job", "desktop-job-answered", strandedRunCancelled},
 	pool.FilterProblems:    {"degraded-began", "degraded-ended", "notice-raised", "runner-version-refused", connectionRefused},
 	pool.FilterConnections: {connectionGap, hubStarted, signedIn, signInRefused},
-	pool.FilterSettings: {enrollment, tombstoned, lostTarget, regainedTarget, refusedTarget, servedTarget, runnerVersionChanged,
+	pool.FilterSettings: {excludedTarget, includedTarget, enrollment, tombstoned, lostTarget, regainedTarget, refusedTarget, servedTarget, runnerVersionChanged,
 		codeMade, codeRevoked, addedTarget, removedTarget, renamed, retargeted,
 		labelsChanged, poolLabelChanged, connectionAdded, authorizedUsersSet, keepHistoryChanged},
 }

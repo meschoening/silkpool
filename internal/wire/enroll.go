@@ -170,26 +170,25 @@ func UnmarshalEnroll(b []byte) (Enroll, error) {
 	return Enroll{Secret: secret.New(body.Secret), Key: body.Key, Name: body.Name, Protocol: body.Protocol, Machine: body.Machine, Origin: origin}, nil
 }
 
-// An Answer is the Hub's answer to an enrollment: the node's ID, name
-// and target, and the Hub's ID, or the rule that refused it, in which
-// case nothing was saved.
+// An Answer is the Hub's answer to an enrollment: the node's ID and name,
+// and the Hub's ID, or the rule that refused it, in which case nothing was
+// saved. The targets the node serves come with its Hub settings.
 type Answer struct {
-	Node, Name, Target string
-	Hub                string
-	Refused            error
+	Node, Name string
+	Hub        string
+	Refused    error
 }
 
 type answerBody struct {
 	Node    string   `json:"node,omitempty"`
 	Name    string   `json:"name,omitempty"`
-	Target  string   `json:"target,omitempty"`
 	Hub     string   `json:"hub,omitempty"`
 	Refused *refusal `json:"refused,omitempty"`
 }
 
 // MarshalAnswer encodes the Hub's answer to an enrollment.
 func MarshalAnswer(a Answer) ([]byte, error) {
-	body := answerBody{Node: a.Node, Name: a.Name, Target: a.Target, Hub: a.Hub}
+	body := answerBody{Node: a.Node, Name: a.Name, Hub: a.Hub}
 	if a.Refused != nil {
 		r := fromRefusal(a.Refused)
 		body = answerBody{Refused: &r}
@@ -211,5 +210,5 @@ func UnmarshalAnswer(b []byte) (Answer, error) {
 	if body.Node == "" || body.Hub == "" {
 		return Answer{}, errors.New("wire: an answer with no node or Hub")
 	}
-	return Answer{Node: body.Node, Name: body.Name, Target: body.Target, Hub: body.Hub}, nil
+	return Answer{Node: body.Node, Name: body.Name, Hub: body.Hub}, nil
 }

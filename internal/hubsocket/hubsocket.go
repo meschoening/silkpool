@@ -58,11 +58,9 @@ type Request struct {
 	Name string `json:"name,omitempty"`
 	// Node is the ID of the node whose desktop command node.desktop.get
 	// follows.
-	Node   string `json:"node,omitempty"`
-	To     string `json:"to,omitempty"`
-	Target string `json:"target,omitempty"`
-	// Slots are the slots node.set-target names, or nil for every slot.
-	Slots    *string  `json:"slots,omitempty"`
+	Node     string   `json:"node,omitempty"`
+	To       string   `json:"to,omitempty"`
+	Target   string   `json:"target,omitempty"`
 	Labels   []string `json:"labels,omitempty"`
 	Label    string   `json:"label,omitempty"`
 	URL      string   `json:"url,omitempty"`
@@ -250,8 +248,10 @@ func (s *Server) do(ctx context.Context, from node.Origin, req Request) (any, er
 		}{n}, err
 	case "node.rename":
 		return o.Rename(ctx, from, req.Name, req.To)
-	case "node.set-target":
-		return o.SetTarget(ctx, from, req.Name, req.Target, req.Slots)
+	case "node.exclude":
+		return o.Exclude(ctx, from, req.Name, req.Target)
+	case "node.include":
+		return o.Include(ctx, from, req.Name, req.Target)
 	case "node.label.add":
 		return o.AddLabels(ctx, from, req.Name, req.Labels)
 	case "node.label.remove":
@@ -272,8 +272,6 @@ func (s *Server) do(ctx context.Context, from node.Origin, req Request) (any, er
 		return o.AddTarget(ctx, from, req.Target)
 	case "target.remove":
 		return o.RemoveTarget(ctx, from, req.Target)
-	case "target.default":
-		return o.SetDefaultTarget(ctx, from, req.Target)
 	case "pool-label":
 		return o.PoolLabel(ctx)
 	case "pool-label.set":

@@ -32,10 +32,6 @@ const (
 type link struct {
 	node string
 	conn *wire.Conn
-	// authorized reports that the agent said, in its Hello, that it runs
-	// only authorized users' jobs (ADR 0021). The Hub grants no runner
-	// to one that didn't, as an older agent doesn't.
-	authorized bool
 	// verdict carries the loop's answer to the handshake: nil to accept
 	// the connection, or the message that refuses it.
 	verdict chan []byte
@@ -177,7 +173,11 @@ func (h *Hub) hello(l *link, hello wire.Hello, nonce []byte, hubID string) {
 		})
 		return
 	}
-	h.applyThen(pool.Connected{Node: hello.Node, Protocol: hello.Protocol, Platform: hello.Platform}, func(effects []hubstore.Effect) {
+	// An agent that doesn't say it runs only authorized users' jobs (ADR
+	// 0021), or that it can be told each runner's target (ADR 0028), is
+	// from before the Hub's nodes shared its targets.
+	older := !hello.Authorized || !hello.SharesTargets
+	h.applyThen(pool.Connected{Node: hello.Node, Protocol: hello.Protocol, Platform: hello.Platform, OneTarget: older}, func(effects []hubstore.Effect) {
 		for _, eff := range effects {
 			switch eff := eff.(type) {
 			case pool.AnswerRefused:
@@ -201,9 +201,8 @@ func (h *Hub) hello(l *link, hello wire.Hello, nonce []byte, hubID string) {
 			old.conn.Close()
 		}
 		h.links[l.node] = l
-		l.authorized = hello.Authorized
-		if !l.authorized {
-			h.log.Warn("a node's agent doesn't check the list of authorized users, so the Hub grants it no runners until it's upgraded", "node", l.node)
+		if older {
+			h.log.Warn("a node's agent can't share the Hub's targets, so the Hub grants it no runners until it's upgraded", "node", l.node)
 		}
 		l.conn.Send(mustEncode(wire.Accepted{}))
 		l.verdict <- nil
@@ -217,8 +216,9 @@ func (h *Hub) hello(l *link, hello wire.Hello, nonce []byte, hubID string) {
 }
 
 // OldAgentDetail is the detail of the refusal of a runner to an agent
-// that doesn't check the list of authorized users (ADR 0021).
-const OldAgentDetail = "Upgrade Silkpool on this node: this Hub runs only authorized GitHub users' jobs, and this version of Silkpool can't check them."
+// that can't be told which target each runner is in, or keep a list of
+// authorized users for each account (ADR 0028).
+const OldAgentDetail = "Upgrade Silkpool on this node: this Hub shares its nodes across all its targets, and this version of Silkpool can't tell which target a runner is for."
 
 // received applies a message from a node's current connection.
 // Messages from a connection that has since been replaced or has ended
@@ -236,12 +236,7 @@ func (h *Hub) received(l *link, m any) {
 	case node.Deliver:
 		h.apply(pool.Delivered{Node: id, Entries: m.Entries})
 	case node.RequestRunner:
-		if !l.authorized {
-			h.send(id, node.GrantFailed{Slot: m.Slot, Reason: node.VersionMismatch, Detail: OldAgentDetail})
-			return
-		}
-		n, _ := h.nodeOf(id)
-		h.apply(registration.RunnerRequested{Node: id, NodeName: n.Name, Slot: m.Slot, Target: n.TargetOf(m.Slot), Desktop: m.Desktop, Random: random()})
+		h.requested(id, m)
 	case node.RetireRunner:
 		h.apply(registration.RetireRequested{Node: id, Runner: m.Runner})
 	case node.RemoveAtHub:
@@ -341,7 +336,7 @@ func (h *Hub) enroll(e wire.Enroll) *wire.Answer {
 	for _, eff := range en.effects {
 		switch eff := eff.(type) {
 		case pool.Enrolled:
-			return &wire.Answer{Node: eff.Node, Name: eff.Name, Target: eff.Target, Hub: h.store.Hub().Settings.HubID}
+			return &wire.Answer{Node: eff.Node, Name: eff.Name, Hub: h.store.Hub().Settings.HubID}
 		case pool.EnrollRefused:
 			return &wire.Answer{Refused: eff.Reason}
 		}

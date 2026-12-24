@@ -3,6 +3,7 @@ package pool
 import (
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/meschoening/silkpool/internal/availability"
@@ -118,8 +119,8 @@ func (a *applying) apply(e Event) {
 				a.emit(ChangeRefused{Reason: node.ErrNoBudget})
 				break
 			}
-			if nodeOnly(c.Event) {
-				a.emit(ChangeRefused{Reason: node.ErrDesktopNotLocal})
+			if err := nodeOnly(c.Event); err != nil {
+				a.emit(ChangeRefused{Reason: err})
 				break
 			}
 			a.send(n, c.ID, c)
@@ -141,8 +142,10 @@ func (a *applying) apply(e Event) {
 		a.delivered(n, e)
 	case Rename:
 		a.rename(n, e)
-	case Retarget:
-		a.retarget(n, e)
+	case Exclude:
+		a.exclude(n, e)
+	case Include:
+		a.include(n, e)
 	}
 }
 
@@ -220,7 +223,9 @@ func (a *applying) find(e Event) *Node {
 		id = e.Node
 	case Rename:
 		id = e.Node
-	case Retarget:
+	case Exclude:
+		id = e.Node
+	case Include:
 		id = e.Node
 	}
 	for i := range a.p.Nodes {
@@ -257,19 +262,24 @@ func (a *applying) unconfirm(n *Node) {
 // refuses a budget on a Mac.
 func (n Node) mac() bool { return n.Platform == runnerapp.OSXARM64 }
 
-// nodeOnly reports whether e turns running desktop jobs without asking
-// on, or forgets the desktop account, which only the node itself may do
-// (ADR 0026). The Hub never sends it: the node would refuse it anyway.
+// nodeOnly returns why the Hub never sends e, if only the node itself
+// may do it: turning running desktop jobs without asking on, or
+// forgetting the desktop account (ADR 0026), or allowing a drive for
+// jobs or blocking it (ADR 0027). The node would refuse it anyway.
 // Turning desktop jobs on it sends, which the node does as its desktop
 // account, whatever account e names.
-func nodeOnly(e availability.Event) bool {
+func nodeOnly(e availability.Event) error {
 	switch e := e.(type) {
 	case availability.SetDesktopAuto:
-		return e.On
+		if e.On {
+			return node.ErrDesktopNotLocal
+		}
 	case availability.ForgetDesktop:
-		return true
+		return node.ErrDesktopNotLocal
+	case availability.AllowDrive, availability.BlockDrive:
+		return node.ErrDrivesNotLocal
 	}
-	return false
+	return nil
 }
 
 // send sends n a command, if it's connected, and otherwise refuses it.
@@ -316,9 +326,9 @@ func (a *applying) delivered(n *Node, e Delivered) {
 			a.emit(Store{Entry: n.fromOutbox(entry)})
 			n.Stored = entry.Seq
 			if r, ok := entry.What.(node.RunnerVersionRefused); ok {
-				// The node runs one version for every target it has, so the
+				// The node runs one version for every target it serves, so the
 				// refusal is each target's to check.
-				for _, t := range n.Targets() {
+				for _, t := range a.p.Serves(*n) {
 					a.emit(RunnerVersionRefused{Node: n.ID, Target: t, Version: r.Version})
 				}
 			}
@@ -327,8 +337,30 @@ func (a *applying) delivered(n *Node, e Delivered) {
 	a.emit(Acknowledge{Node: n.ID, Through: n.Stored})
 }
 
+// sendSettings sends its Hub settings to each connected node that match
+// holds. An agent from before nodes shared the Hub's targets gets none.
+func (a *applying) sendSettings(match func(Node) bool) {
+	for _, n := range a.p.Nodes {
+		if n.Connected && match(n) && (!n.OneTarget || a.p.lacksTarget(n)) {
+			a.emit(Send{Node: n.ID, Message: a.p.settings(n)})
+		}
+	}
+}
+
+// lacksTarget reports whether n's older agent has no target, as one that
+// enrolled in this Hub, though the Hub has one for it. It's sent settings
+// all the same, which it reads as one target: without one it refuses to
+// resume, and so never asks for a runner, which the Hub answers by saying
+// to upgrade it. It gets no runner there.
+func (p Pool) lacksTarget(n Node) bool {
+	return n.OneTarget && len(n.Mirror.Targets) == 0 && len(p.Serves(n)) > 0
+}
+
+// everyNode matches every node.
+func everyNode(Node) bool { return true }
+
 // runnerAppChanged keeps the target's new runner version, and sends it
-// to each of the target's connected nodes in their Hub settings.
+// to each connected node that serves the target in its Hub settings.
 func (a *applying) runnerAppChanged(e RunnerAppChanged) {
 	t, ok := a.p.Targets[e.Target]
 	if !ok {
@@ -337,27 +369,29 @@ func (a *applying) runnerAppChanged(e RunnerAppChanged) {
 	a.store(Entry{At: a.now, Origin: hubOrigin, What: RunnerVersionChanged{Target: e.Target, From: t.RunnerApp.Version, To: e.Version.Version}})
 	t.RunnerApp = e.Version
 	a.putTarget(e.Target, t)
-	for _, n := range a.p.Nodes {
-		if n.Connected && n.Uses(e.Target) {
-			a.emit(Send{Node: n.ID, Message: a.p.settings(n)})
-		}
-	}
+	a.sendSettings(func(n Node) bool { return !n.Excludes(e.Target) })
 }
 
-// addTarget keeps the target e adds, or its new scope, and writes it if
-// it's new.
+// addTarget keeps the target e adds, or its new scope, writes it if it's
+// new, and sends it to every connected node, which serves it at once.
 func (a *applying) addTarget(e AddTarget) {
 	t, held := a.p.Targets[e.Target]
+	if held && t.Scope == e.Scope && slices.Equal(t.Authorized, e.Authorized) {
+		return
+	}
 	t.Scope, t.Authorized = e.Scope, slices.Clone(e.Authorized)
 	a.putTarget(e.Target, t)
 	if !held {
+		a.p.Order = append(slices.Clone(a.p.Order), e.Target)
 		a.store(Entry{At: a.now, Origin: e.Origin, What: AddedTarget{Target: e.Target}})
 	}
+	a.sendSettings(func(n Node) bool { return !n.Excludes(e.Target) })
 }
 
 // authorize gives each target e names that the pool holds its new list
 // of authorized users, and sends the settings of every connected node
-// that uses one of them, whose list it is.
+// that serves one of them, which holds the list of each account it
+// serves.
 func (a *applying) authorize(e Authorize) {
 	for _, key := range e.Targets {
 		if t, ok := a.p.Targets[key]; ok {
@@ -365,20 +399,26 @@ func (a *applying) authorize(e Authorize) {
 			a.putTarget(key, t)
 		}
 	}
-	for _, n := range a.p.Nodes {
-		if n.Connected && slices.ContainsFunc(e.Targets, n.Uses) {
-			a.emit(Send{Node: n.ID, Message: a.p.settings(n)})
-		}
-	}
+	a.sendSettings(func(n Node) bool {
+		return slices.ContainsFunc(e.Targets, func(key string) bool { return !n.Excludes(key) })
+	})
 }
 
-// dropTarget forgets the target e removes, and writes it, if the pool
-// holds it.
+// dropTarget forgets the target e removes, with every node's exclusion
+// of it, writes it, and sends every connected node its settings without
+// it, if the pool holds it.
 func (a *applying) dropTarget(e DropTarget) {
 	if _, ok := a.p.Targets[e.Target]; ok {
 		a.p.Targets = maps.Clone(a.p.Targets)
 		delete(a.p.Targets, e.Target)
+		a.p.Order = without(a.p.Order, e.Target)
+		for i := range a.p.Nodes {
+			if n := &a.p.Nodes[i]; n.Excludes(e.Target) {
+				n.Excluded = without(n.Excluded, e.Target)
+			}
+		}
 		a.store(Entry{At: a.now, Origin: e.Origin, What: RemovedTarget{Target: e.Target}})
+		a.sendSettings(everyNode)
 	}
 }
 
@@ -391,33 +431,34 @@ func (a *applying) putTarget(key string, t Target) {
 	a.p.Targets[key] = t
 }
 
-// settings returns n's Hub settings: its target and what it covers, its
-// slots' own targets and what they cover, the newest runner version
-// among its targets, with the SHA-256 for n's platform, and its targets'
-// list of authorized users. Every target of a node has one owner, and so
-// one GitHub connection and one list (ADR 0005), so it's its first
-// target's. A node with no target, or whose target has no list, gets
-// none, and takes no runners. A target the
-// pool doesn't hold covers nothing and has no version. A version has a
-// SHA-256 for every platform Silkpool supports, so only a node whose
-// platform is unknown gets no version: it has nothing to install, and
-// its slots fail as with no install, as Runner application unavailable.
+// settings returns n's Hub settings: the targets it serves and what they
+// cover, the ones it excludes, the newest runner version among the ones it
+// serves, with the SHA-256 for n's platform, and the list of authorized
+// users of each account that owns one of them (ADR 0021). An account with
+// no list gets none, and the node takes no runners in its targets. A
+// version has a SHA-256 for every platform Silkpool supports, so only a
+// node whose platform is unknown gets no version: it has nothing to
+// install, and its slots fail as with no install, as Runner application
+// unavailable.
 func (p Pool) settings(n Node) node.HubSettings {
-	s := node.HubSettings{Target: n.Target, Scope: p.Targets[n.Target].Scope}
-	for _, st := range n.SlotTargets {
-		s.SlotTargets = append(s.SlotTargets, node.SlotTarget{Slots: st.Slots, Target: st.Target, Scope: p.Targets[st.Target].Scope})
-	}
+	var s node.HubSettings
 	var newest runnerapp.Version
-	for _, key := range n.Targets() {
-		if v := p.Targets[key].RunnerApp; newest.Version == "" || runnerapp.Compare(v.Version, newest.Version) > 0 {
-			newest = v
+	for _, key := range p.Held() {
+		if n.Excludes(key) {
+			s.Excluded = append(s.Excluded, key)
+			continue
+		}
+		t := p.Targets[key]
+		s.Targets = append(s.Targets, node.Target{Key: key, Scope: t.Scope})
+		if newest.Version == "" || runnerapp.Compare(t.RunnerApp.Version, newest.Version) > 0 {
+			newest = t.RunnerApp
+		}
+		if len(t.Authorized) > 0 && !slices.ContainsFunc(s.Authorized, func(l node.AuthorizedList) bool { return strings.EqualFold(l.Owner, t.Scope.Owner) }) {
+			s.Authorized = append(s.Authorized, node.AuthorizedList{Owner: t.Scope.Owner, Logins: slices.Clone(t.Authorized)})
 		}
 	}
 	if sum := newest.SHA256[n.Platform]; sum != "" {
 		s.RunnerApp = node.RunnerApp{Version: newest.Version, SHA256: sum}
-	}
-	if targets := n.Targets(); len(targets) > 0 {
-		s.Authorized = slices.Clone(p.Targets[targets[0]].Authorized)
 	}
 	return s
 }

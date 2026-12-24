@@ -88,36 +88,36 @@ type Node struct {
 	// while the agent can't tell. It isn't stored: every Started brings
 	// it, and the Hub has the notice it raises.
 	NoFullDiskAccess bool
+	// Drives is what the latest exposure check found on the drives other
+	// than the system drive (Drives), which its notices show.
+	Drives Drives
 	// Slots are in order, numbered from 1: one for each slot up to the
 	// slot limit, plus any above it still occupied.
 	Slots []Slot
-	// Target names the node's target, a Hub-owned setting, or is empty
-	// if it has none. It's the target of every slot SlotTargets don't
-	// name.
-	Target string
-	// Scope is what the target covers, which comes with it: the node keeps
-	// a job's run only if the target of the job's slot covers its
-	// repository.
-	Scope Scope
-	// SlotTargets give some slots a target of their own, a Hub-owned
-	// setting, each slot in at most one, in the order of their lowest
-	// slot. TargetOf gives a slot's target.
-	SlotTargets []SlotTarget
+	// Targets are the targets the node serves, a Hub-owned setting: every
+	// target the Hub holds, in the order of its list, but those the node
+	// excludes, which Excluded names. Any slot runs jobs for any of them:
+	// the Hub chooses the target of each runner it grants. A node with no
+	// Targets, as one that excludes them all, wants no runners.
+	Targets  []Target
+	Excluded []string
 	// RunnerApp is the runner application the Hub wants the node to run,
 	// a Hub-owned setting, or zero until the Hub has sent one. It isn't
 	// stored: it arrives in HubSettings on every connection.
 	RunnerApp RunnerApp
-	// Authorized are the GitHub logins whose jobs the node's runners run
-	// (ADR 0021), a Hub-owned setting from the latest HubSettings, or nil
-	// until the Hub has sent one. The Hub sends it on every connection,
-	// before it grants any runner, and the node has the agent write it
-	// where the slots' hook reads it whenever it changes. The agent hands
-	// it to the slots as it starts.
-	Authorized []string
-	// Unlisted reports that the Hub's latest HubSettings carried no list,
-	// as an older Hub's doesn't. The node then takes no runners, and
-	// retires its idle ones, whose hook would refuse every job.
-	Unlisted bool
+	// Authorized are the lists of authorized users (ADR 0021), a Hub-owned
+	// setting from the latest HubSettings: one for each account whose
+	// targets the node serves, but an account the Hub has no list for,
+	// whose targets the node takes no runners in. The Hub sends them on
+	// every connection, before it grants any runner, and the node has the
+	// agent write them where the slots' hook reads them whenever they
+	// change. The agent hands them to the slots as it starts.
+	Authorized []AuthorizedList
+	// OlderHub reports that the latest HubSettings came from a Hub from
+	// before nodes shared its targets (ADR 0028), which can't say which
+	// target a runner is in. The node then keeps the targets and lists it
+	// has, takes no runners, and retires its idle ones.
+	OlderHub bool
 	// Installed is the version of the verified install new runners start
 	// from, or empty while the node has none. Installs are directories,
 	// not stored: Started brings the ones the agent finds.
@@ -194,6 +194,9 @@ type Slot struct {
 	// exposure check hit lasts while the slot is unwanted too, so a paused
 	// node shows it before it resumes, until a check passes.
 	Failure Failure
+	// Recheck is the exposure checks the node asks for while such a hit
+	// lasts (#508).
+	Recheck Recheck
 	// RunnerlessSince is when the slot, wanted, last went without a
 	// runner listening or holding a job. It's zero while the slot has one
 	// or isn't wanted.
@@ -210,6 +213,8 @@ type Slot struct {
 	// until the slot's reset copies the runner's logs and the node records
 	// it, or zero.
 	Ended Job
+	// EndedScope is what the target of the runner that held Ended covers.
+	EndedScope Scope
 	// Wait is the slot's wait for every slot to be idle, while it's
 	// Preparing, or zero (#492). A waiting slot isn't runnerless: it has
 	// no RunnerlessSince and is never Degraded.
@@ -287,6 +292,12 @@ func (s Slot) serving() bool {
 // listener process that serves it.
 type Runner struct {
 	Name string
+	// Target is the target it's registered in, which the Hub chose, and
+	// Scope what that target covers, as the node's settings had it when
+	// the runner started: its job gets the target's cache folder, and
+	// keeps its run only if the target covers the run's repository.
+	Target string
+	Scope  Scope
 	// Started is when the agent was asked to start its listener.
 	Started time.Time
 	// Listening reports that the listener has connected and is listening
@@ -578,8 +589,13 @@ func (n Node) DegradedSlots() []Slot {
 	return degraded
 }
 
-// wants reports whether n wants s to have a runner.
+// wants reports whether n wants s to have a runner. A node that serves
+// no target wants none, but one that hasn't heard which it serves, as its
+// Hub is an older one, shows that on its slots.
 func (n Node) wants(s Slot) bool {
+	if len(n.Targets) == 0 && !n.OlderHub {
+		return false
+	}
 	if d := n.desktopOf(s.Number); d != "" && !n.signedIn(d) {
 		return false
 	}
@@ -599,10 +615,12 @@ func (n Node) deadline() time.Time {
 	for _, s := range n.Slots {
 		wanted, r := n.wants(s), s.Runner
 		switch {
-		case s.Phase == Free && wanted && n.Unlisted:
-			// It waits for a list, not a time.
+		case s.Phase == Free && wanted && n.unserved() != "":
+			// It waits for the Hub's settings, not a time.
 		case s.Phase == Free && wanted && n.waits() && n.desktopOf(s.Number) != "":
 			// It waits for the wait to end, not a time.
+		case n.rechecked(s):
+			times = append(times, s.recheckAt())
 		case s.Phase == Free && wanted, s.Phase == RetryingReset, s.Phase == RetryingDelete:
 			times = append(times, s.Failure.RetryAt)
 		case s.Phase != Hosting:

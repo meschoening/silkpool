@@ -2,7 +2,6 @@ package hubcli
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	"github.com/meschoening/silkpool/internal/hubservice"
 	"github.com/meschoening/silkpool/internal/hubsocket"
 	"github.com/meschoening/silkpool/internal/hubstore"
-	"github.com/meschoening/silkpool/internal/node"
 	"github.com/meschoening/silkpool/internal/wording"
 )
 
@@ -66,11 +64,7 @@ func runStatus(ctx context.Context, s *session, args []string) int {
 		nodes += fmt.Sprintf(" · %d removed", st.Removed)
 	}
 	s.line("Nodes", nodes)
-	targets := fmt.Sprint(st.Targets)
-	if st.DefaultTarget != "" {
-		targets += " · new nodes get " + wording.Quote(st.DefaultTarget)
-	}
-	s.line("Targets", targets)
+	s.line("Targets", fmt.Sprint(st.Targets))
 	s.line("Pool label", st.PoolLabel)
 	return ExitOK
 }
@@ -292,46 +286,36 @@ func runNodeRename(ctx context.Context, s *session, args []string) int {
 // paused reports whether a node's state is a paused one's.
 func paused(n hubops.Node) bool { return n.State == "Drained" || n.State == "Draining" }
 
-func runNodeSetTarget(ctx context.Context, s *session, args []string) int {
-	fs := s.flags("node set-target", "silkpool-hub node set-target <name> <target> [--slots <slots>] [--json]")
-	slots := fs.String("slots", "", "")
-	rest, code, ok := s.parse(fs, args, 2, 2)
-	if !ok {
-		return code
-	}
-	req := hubsocket.Request{Op: "node.set-target", Name: rest[0], Target: rest[1]}
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "slots" {
-			req.Slots = slots
+func runNodeServe(verb string) command {
+	return func(ctx context.Context, s *session, args []string) int {
+		fs := s.flags("node "+verb, "silkpool-hub node "+verb+" <name> <target> [--json]")
+		rest, code, ok := s.parse(fs, args, 2, 2)
+		if !ok {
+			return code
 		}
-	})
-	var r hubops.NodeChange
-	if code := s.ask(ctx, req, &r); code != ExitOK || s.json {
-		return code
-	}
-	n := r.Node
-	set, _ := node.ParseSlots(*slots)
-	runs := "runs"
-	if len(set.Numbers()) > 1 {
-		runs = "run"
-	}
-	switch {
-	case !r.Changed && set == 0:
-		s.out("%s runs jobs for %s already, on every slot.", n.Name, wording.Quote(n.Target))
+		var r hubops.NodeChange
+		if code := s.ask(ctx, hubsocket.Request{Op: "node." + verb, Name: rest[0], Target: rest[1]}, &r); code != ExitOK || s.json {
+			return code
+		}
+		n, t := r.Node, wording.Quote(r.Target)
+		switch {
+		case verb == "exclude" && !r.Changed:
+			s.out("%s excludes %s already.", n.Name, t)
+		case verb == "exclude":
+			s.out("%s excludes %s now, so it runs no more jobs for it. Its idle runners there are retired, and a busy one finishes its job first.", n.Name, t)
+			if n.ExcludesAll {
+				s.out("It excludes every target now, so it runs no jobs.")
+			}
+		case !r.Changed:
+			s.out("%s serves %s already.", n.Name, t)
+		default:
+			s.out("%s serves %s now. Its idle slots move there when a job waits.", n.Name, t)
+			if paused(n) {
+				s.out("It's paused, so it takes jobs there once it's resumed.")
+			}
+		}
 		return ExitOK
-	case !r.Changed:
-		s.out("%s's %s %s jobs for %s already.", n.Name, wording.Slots(set), runs, wording.Quote(rest[1]))
-		return ExitOK
-	case set == 0:
-		s.out("%s runs jobs for %s now, on every slot. Its idle runners are retired and minted again there, and busy ones finish their jobs first.", n.Name, wording.Quote(n.Target))
-	default:
-		s.out("%s's %s %s jobs for %s now. Its idle runners are retired and minted again, and busy ones finish their jobs first.",
-			n.Name, wording.Slots(set), runs, wording.Quote(rest[1]))
 	}
-	if paused(n) {
-		s.out("It's paused, so it takes jobs there once it's resumed.")
-	}
-	return ExitOK
 }
 
 func runLabels(verb string) command {
@@ -388,9 +372,6 @@ func runTargetList(ctx context.Context, s *session, args []string) int {
 		head := wording.Quote(t.Target) + " · repository"
 		if t.Kind == hubops.Organization {
 			head = wording.Quote(t.Target) + " · runner group of " + t.Connection
-		}
-		if t.Default {
-			head += " · default for new nodes"
 		}
 		s.out("%s", head)
 		if !t.Lost.IsZero() {
@@ -484,16 +465,9 @@ func runTarget(verb string) command {
 		case verb == "add" && !r.Changed:
 			s.out("%s is a target already.", t)
 		case verb == "add":
-			s.out("Added the target %s. Point a node at it with: silkpool-hub node set-target <name> %s", t, t)
-			if r.Target.Default {
-				s.out("It's the Hub's first, so new nodes get it.")
-			}
-		case verb == "remove":
-			s.out("Removed the target %s.", t)
-		case !r.Changed:
-			s.out("New nodes get %s already.", t)
+			s.out("Added the target %s. Every node serves it now. Keep one off it with: silkpool-hub node exclude <name> %s", t, t)
 		default:
-			s.out("New nodes get %s now. The nodes the Hub has keep theirs.", t)
+			s.out("Removed the target %s. Its idle runners are retired on every node, and busy ones finish their jobs first.", t)
 		}
 		return ExitOK
 	}

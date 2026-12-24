@@ -30,11 +30,15 @@ import (
 type Slots interface {
 	slotsOS
 	Ready(ctx context.Context, n int) node.Event
+	// CheckExposure runs the machine's exposure check alone, going by the
+	// latest survey, and returns how it ended, with what it found or why it
+	// couldn't run (#508).
+	CheckExposure(ctx context.Context) (node.CheckOutcome, string)
 	CheckAccount(ctx context.Context) error
 	RunnerRoot(n int) string
 	ListenerLog(runner string) string
 	LiveLog(n int, runner string) string
-	Start(ctx context.Context, n int, runner string, config secret.Value, containers bool, desktop string) error
+	Start(ctx context.Context, n int, runner, target string, config secret.Value, containers bool, desktop string) error
 	Stop(ctx context.Context, n int, runner string) error
 	Kill(ctx context.Context, n int, runner string) error
 	Wait(ctx context.Context, n int, runner string) (slot.Exit, error)
@@ -60,10 +64,11 @@ type Slots interface {
 	ReadyDesktop(ctx context.Context, n int, account string) node.Event
 	Answer(ctx context.Context, n int, runner string, approve bool) error
 	Console(ctx context.Context) (string, error)
-	// SetAuthorized keeps the node's list of authorized users, which
-	// every runner started after it gets, and writes it where every
-	// slot's job-started hook reads it (ADR 0021).
-	SetAuthorized(list authorized.List) error
+	// SetAuthorized keeps the node's lists of authorized users, one for
+	// each account whose targets it serves, which every runner started
+	// after it gets, and writes them where every slot's job-started hook
+	// reads them (ADR 0021).
+	SetAuthorized(lists authorized.Lists) error
 }
 
 // Installs is what the OS needs of the runner application's installs,
@@ -113,6 +118,71 @@ type Config struct {
 	// it needs it (node.FullDiskAccess, #463).
 	FullDiskAccess      func() (bool, error)
 	FullDiskAccessEvery time.Duration
+	// Drives, on Windows and macOS, returns what the latest exposure check
+	// found on the drives other than the system drive, once each time it
+	// changes (slot.Slots.Drives), or is nil. Elsewhere it's nil. The OS
+	// reports it after each slot's preparation, each exposure check alone
+	// and each survey, which run the check (node.Drives, ADR 0027).
+	Drives func() (node.Drives, bool)
+	// AllowDrives and CheckDrives, on Windows and macOS, keep the volume IDs
+	// of the drives the operator allowed for jobs, for the checks after
+	// (node.ApplyDrives), and check the drives at once, with those
+	// allowed, as an allow or a block needs (slot.Slots.CheckDrives, ADR
+	// 0027). Elsewhere they're nil, and no drive can be allowed.
+	AllowDrives func(allowed []string)
+	CheckDrives func(ctx context.Context) (node.Drives, error)
+	// BlockDrive, on macOS only, is CheckDrives once the operator blocked
+	// the drive whose volume's ID is id: it alone turns a drive's
+	// ownership on, and returns a node.NotBlocked if the drive can't be
+	// shown to be blocked (slot.Slots.BlockDrive, #520). Elsewhere it's
+	// nil, and CheckDrives guards the drive.
+	BlockDrive func(ctx context.Context, id string) (node.Drives, error)
+	// WatchDrives, on Windows and macOS, watches the machine's volumes
+	// (winexposure.WatchVolumes, exposure.WatchMounts): it calls changed
+	// whenever one arrives, leaves or changes, until the stop it returns is
+	// called, or returns why it can't watch them. The agent has the OS check the drives once
+	// their changes settle (OS.WatchDrives). Elsewhere it's nil, and the
+	// drives are looked at only by the checks Drives names.
+	WatchDrives func(changed func()) (stop func(), err error)
+	// DriveSettle and DriveSettleMost are how long the volumes must go
+	// without a change before the drives are checked, and the longest
+	// that waits, or zero for DefaultDriveSettle and
+	// DefaultDriveSettleMost.
+	DriveSettle, DriveSettleMost time.Duration
+}
+
+// ErrNoDriveCheck is an OS that can't check its drives: Linux, so far
+// (#511).
+var ErrNoDriveCheck = errors.New("only a Windows or a Mac node checks its drives so far")
+
+// CheckDrives checks the machine's drives other than the system drive
+// at once, with the drives allowed for jobs as the latest ApplyDrives
+// had them, and returns what it found (Config.CheckDrives), beside why
+// it couldn't do all it should.
+func (o *OS) CheckDrives(ctx context.Context) (node.Drives, error) {
+	if o.c.CheckDrives == nil {
+		return node.Drives{}, ErrNoDriveCheck
+	}
+	d, err := o.c.CheckDrives(ctx)
+	if err != nil {
+		return d, errors.New(scrubbed(err))
+	}
+	return d, nil
+}
+
+// BlockDrive is CheckDrives once the operator blocked the drive whose
+// volume's ID is id (Config.BlockDrive).
+func (o *OS) BlockDrive(ctx context.Context, id string) (node.Drives, error) {
+	if o.c.BlockDrive == nil {
+		return o.CheckDrives(ctx)
+	}
+	d, err := o.c.BlockDrive(ctx, id)
+	if errors.As(err, new(node.NotBlocked)) {
+		return d, node.NotBlocked{Why: scrubbed(err)}
+	} else if err != nil {
+		return d, errors.New(scrubbed(err))
+	}
+	return d, nil
 }
 
 // DefaultPoll is how often a listener's log is read for new lines,
@@ -195,6 +265,12 @@ func New(ctx context.Context, c Config) *OS {
 	if c.FullDiskAccessEvery == 0 {
 		c.FullDiskAccessEvery = DefaultFullDiskAccessEvery
 	}
+	if c.DriveSettle == 0 {
+		c.DriveSettle = DefaultDriveSettle
+	}
+	if c.DriveSettleMost == 0 {
+		c.DriveSettleMost = DefaultDriveSettleMost
+	}
 	log := c.Log
 	if log == nil {
 		log = slog.Default()
@@ -224,7 +300,7 @@ func (o *OS) Find(ctx context.Context, report func(node.Event)) (agent.Found, er
 		o.log.Warn("the service account failed its check as the agent started", "err", scrubbed(err))
 	}
 	if o.c.Survey != nil {
-		o.tasks.Go(o.survey)
+		o.tasks.Go(func() { o.survey(report) })
 	}
 	installs, err := o.c.Installs.Found()
 	if err != nil {
@@ -277,21 +353,21 @@ func (o *OS) Find(ctx context.Context, report func(node.Event)) (agent.Found, er
 	return found, nil
 }
 
-// setAuthorized has the slots keep list and write it where their
-// job-started hook reads it (ADR 0021). A write that fails, as when a
-// file in a slot's folder can't be replaced, would leave the old list in
+// setAuthorized has the slots keep lists and write them where their
+// job-started hook reads them (ADR 0021). A write that fails, as when a
+// file in a slot's folder can't be replaced, would leave the old lists in
 // force, so it's tried again, backing off, until it succeeds, the agent
-// stops, or a newer list takes its place.
-func (o *OS) setAuthorized(list authorized.List) {
+// stops, or newer lists take their place.
+func (o *OS) setAuthorized(lists authorized.Lists) {
 	o.authorizing.Lock()
 	o.authorizedGen++
 	gen := o.authorizedGen
-	err := o.c.Slots.SetAuthorized(list)
+	err := o.c.Slots.SetAuthorized(lists)
 	o.authorizing.Unlock()
 	if err == nil {
 		return
 	}
-	o.log.Error("couldn't write the list of authorized users where the slots' hook reads it; trying again", "err", scrubbed(err))
+	o.log.Error("couldn't write the lists of authorized users where the slots' hook reads it; trying again", "err", scrubbed(err))
 	o.tasks.Go(func() {
 		for wait := time.Second; ; wait = min(2*wait, time.Minute) {
 			select {
@@ -304,13 +380,13 @@ func (o *OS) setAuthorized(list authorized.List) {
 				o.authorizing.Unlock()
 				return
 			}
-			err := o.c.Slots.SetAuthorized(list)
+			err := o.c.Slots.SetAuthorized(lists)
 			o.authorizing.Unlock()
 			if err == nil {
-				o.log.Info("wrote the list of authorized users where the slots' hook reads it")
+				o.log.Info("wrote the lists of authorized users where the slots' hook reads it")
 				return
 			}
-			o.log.Warn("couldn't write the list of authorized users where the slots' hook reads it; trying again", "err", scrubbed(err))
+			o.log.Warn("couldn't write the lists of authorized users where the slots' hook reads it; trying again", "err", scrubbed(err))
 		}
 	})
 }
@@ -323,6 +399,10 @@ func (o *OS) Carry(effect any, report func(node.Event)) {
 			return
 		}
 		o.slot(e.Slot, func() { o.prepare(e.Slot, e.Desktop, report) })
+	case node.CheckExposure:
+		// Beside the slot's queue, so a preparation or a deletion the node
+		// asks for meanwhile doesn't wait for it.
+		o.tasks.Go(func() { o.checkExposure(e, report) })
 	case node.AnswerDesktopJob:
 		o.slot(e.Slot, func() { o.answer(e, time.Second, false) })
 	case agent.Listen:
@@ -359,7 +439,16 @@ func (o *OS) Carry(effect any, report func(node.Event)) {
 	case node.SetAuthorized:
 		// At once, so the runners started after it get it, and a job
 		// starting now reads it.
-		o.setAuthorized(authorized.List{Owner: e.Owner, Logins: e.Logins})
+		lists := authorized.Lists{}
+		for _, l := range e.Lists {
+			lists = append(lists, authorized.List(l))
+		}
+		o.setAuthorized(lists)
+	case node.ApplyDrives:
+		// At once, so the checks after it have it.
+		if o.c.AllowDrives != nil {
+			o.c.AllowDrives(e.Allowed)
+		}
 	case node.ApplyCache:
 		// At once, so the slots prepared after it get it.
 		o.c.Slots.WantCache(e)
@@ -432,6 +521,31 @@ func (o *OS) tidied(report func(node.Event)) {
 	}
 }
 
+// checkExposure carries out CheckExposure: the exposure check alone. One
+// still running after node.PrepareWithin is stopped, as one that couldn't
+// run, and one the OS's stop cut short reports nothing.
+func (o *OS) checkExposure(e node.CheckExposure, report func(node.Event)) {
+	ctx, cancel := context.WithTimeout(o.ctx, node.PrepareWithin)
+	defer cancel()
+	outcome, detail := o.c.Slots.CheckExposure(ctx)
+	if o.ctx.Err() != nil {
+		return
+	}
+	o.drives(report)
+	report(node.ExposureChecked{Slot: e.Slot, Asked: e.Asked, Outcome: outcome, Detail: detail})
+}
+
+// drives reports what the latest exposure check found on the drives
+// other than the system drive, if it's changed since the last report.
+func (o *OS) drives(report func(node.Event)) {
+	if o.c.Drives == nil {
+		return
+	}
+	if d, ok := o.c.Drives(); ok {
+		report(d)
+	}
+}
+
 // slot queues job on slot n's queue.
 func (o *OS) slot(n int, job func()) {
 	o.mu.Lock()
@@ -467,6 +581,7 @@ func (o *OS) preparing(ctx context.Context, n int, desktop string, report func(n
 		return nil
 	}
 	o.tidied(report)
+	o.drives(report)
 	if _, ok := e.(node.Prepared); !ok {
 		return e
 	}
@@ -574,7 +689,7 @@ func (o *OS) start(e agent.Listen, report func(node.Event)) {
 		failed(reason, err)
 		return
 	}
-	if err := o.c.Slots.Start(o.ctx, e.Slot, e.Runner, e.JITConfig, e.Containers, e.Desktop); err != nil {
+	if err := o.c.Slots.Start(o.ctx, e.Slot, e.Runner, e.Target, e.JITConfig, e.Containers, e.Desktop); err != nil {
 		failed(node.SlotCantStart, err)
 		return
 	}
@@ -811,13 +926,14 @@ func (o *OS) fullDiskAccess(last, failing bool) (granted, stillFailing bool) {
 	return last, true
 }
 
-func (o *OS) survey() {
+func (o *OS) survey(report func(node.Event)) {
 	tick := time.NewTicker(o.c.SurveyEvery)
 	defer tick.Stop()
 	for {
 		if err := o.c.Survey(o.ctx); err != nil && o.ctx.Err() == nil {
 			o.log.Warn("couldn't work out the shared places", "err", scrubbed(err))
 		}
+		o.drives(report)
 		select {
 		case <-tick.C:
 		case <-o.ctx.Done():

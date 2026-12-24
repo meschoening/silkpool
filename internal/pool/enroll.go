@@ -42,14 +42,15 @@ func (e NameTaken) Error() string {
 	return fmt.Sprintf("the name %s is taken: enroll with --name %s, or another name", e.Name, e.Suggestion)
 }
 
-// enroll enrolls the machine e is from as a new node, or refuses it and
+// enroll enrolls the machine e is from as a new node, which excludes no
+// target, or refuses it and
 // saves nothing. A machine whose Enrolled was lost on its way sends the
 // same code with the same key again, and is answered again.
 func (a *applying) enroll(e Enroll) {
 	p := a.p
 	i := slices.IndexFunc(p.Codes, func(c Code) bool { return c.Hash == e.Hash })
 	if n := a.enrolled(e, i); n != nil {
-		a.emit(Enrolled{Node: n.ID, Name: n.Name, Target: n.Target})
+		a.emit(Enrolled{Node: n.ID, Name: n.Name})
 		return
 	}
 	if err := a.refuse(e, i); err != nil {
@@ -58,9 +59,9 @@ func (a *applying) enroll(e Enroll) {
 	}
 	p.Codes = slices.Clone(p.Codes)
 	p.Codes[i].Used = e.Node
-	p.Nodes = append(p.Nodes, Node{ID: e.Node, Name: e.Name, Key: e.Key, Target: p.DefaultTarget})
-	a.emit(Enrolled{Node: e.Node, Name: e.Name, Target: p.DefaultTarget})
-	a.store(Entry{Node: e.Node, At: a.now, Origin: e.Origin, What: Enrollment{Name: e.Name, Target: p.DefaultTarget}})
+	p.Nodes = append(p.Nodes, Node{ID: e.Node, Name: e.Name, Key: e.Key})
+	a.emit(Enrolled{Node: e.Node, Name: e.Name})
+	a.store(Entry{Node: e.Node, At: a.now, Origin: e.Origin, What: Enrollment{Name: e.Name}})
 }
 
 // enrolled returns the node the i-th code enrolled, if e is that

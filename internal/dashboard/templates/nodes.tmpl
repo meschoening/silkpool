@@ -1,10 +1,18 @@
-{{/* Nodes, the fleet view, then the pool's recent activity. */}}
+{{/* Nodes, the fleet view: the waiting jobs no node can take, the fleet, then the pool's recent activity. */}}
 {{define "main"}}<div class="page">
+{{template "stuck" .}}
 {{template "nodes" .}}
 {{template "recent" .}}
 </div>{{end}}
 
-{{/* The fleet, the page's live part: the header, with the pool in a sentence and Add node, then a hairline table with a row per node, or the empty pool's way to enroll the first. A Degraded row has the amber rule; a node that isn't connected is greyed, with its last state's word and the dashed glyph. */}}
+{{/* The waiting jobs no node can take, a live part above the fleet: an amber line for each repository and reason, which leads to Targets, or nothing. */}}
+{{define "stuck"}}<div class="notes" id="stuck">
+{{- range .Stuck}}
+<a class="note is-amber" href="/targets">{{.}}</a>
+{{- end}}
+</div>{{end}}
+
+{{/* The fleet, another live part: the header, with the pool in a sentence and Add node, then a hairline table with a row per node, or the empty pool's way to enroll the first. A Degraded row has the amber rule; a node that isn't connected is greyed, with its last state's word and the dashed glyph. */}}
 {{define "nodes"}}<div id="nodes">
 <div class="head"><div><h1 class="h1">Nodes</h1>{{with .Rows}}<p class="meta">{{nodes (len .)}} · {{$.Pool}}</p>{{end}}</div><a class="btn is-primary" href="/nodes/add">Add node</a></div>
 {{- if .Rows}}
@@ -18,7 +26,7 @@
 <td><span class="pips">{{range .Pips}}<i{{with .}} class="{{.}}"{{end}}></i>{{end}}</span><div class="meta">{{.Busy}} of {{.Limit}}</div></td>
 <td class="now">{{template "doing" .Doing}}</td>
 <td>{{if .Resume}}{{.Resume}}<div class="meta">{{.Days}}</div>{{else}}<span class="dim">Off</span>{{end}}</td>
-<td class="dim">{{or .Target "None"}}</td>
+<td class="dim">{{.Targets}}</td>
 </tr>
 {{- end}}
 </tbody>
@@ -28,7 +36,7 @@
 {{- end}}
 </div>{{end}}
 
-{{/* The pool's recent activity, the page's other live part: its newest entries, as Activity lists them, and a link to Activity. An empty pool shows none, leaving the way to enroll the first node. */}}
+{{/* The pool's recent activity, the page's last live part: its newest entries, as Activity lists them, and a link to Activity. An empty pool shows none, leaving the way to enroll the first node. */}}
 {{define "recent"}}<div class="recent" id="recent">
 {{- if .Rows}}
 <div class="row"><h2 class="h2">Recent activity</h2><a class="lnk" href="/activity">All activity</a></div>

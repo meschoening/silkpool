@@ -28,7 +28,8 @@ type Job struct {
 	// Failed.
 	Result Result
 	// Run is the job's workflow run, as the copied Worker log names it,
-	// if it's a run of the node's target. Otherwise it's zero.
+	// if it's a run of the target its runner was registered in. Otherwise
+	// it's zero.
 	Run Run
 	// OutOfMemory reports that the OS ended a process of the job's runner
 	// because memory ran out, or, on Windows, failed one's commit past the
@@ -121,7 +122,7 @@ func (r Run) Link() string {
 	return fmt.Sprintf("https://github.com/%s/actions/runs/%d", r.Repository, r.ID)
 }
 
-// A Scope is what a target covers, which tells the node's own runs from
+// A Scope is what a target covers, which tells a runner's own runs from
 // others': one repository, or every repository of an organization. The
 // zero Scope covers nothing.
 type Scope struct {
@@ -135,7 +136,7 @@ type Scope struct {
 // covers reports whether s covers repository, given as owner/name,
 // ignoring case as GitHub does. A repository whose name GitHub wouldn't
 // accept is covered by nothing, so a forged log can't steer a link
-// anywhere but to a run of the node's own target.
+// anywhere but to a run of the runner's own target.
 func (s Scope) covers(repository string) bool {
 	owner, name, ok := strings.Cut(repository, "/")
 	if !ok || s.Owner == "" || !strings.EqualFold(owner, s.Owner) || !validName(owner, "-") ||
@@ -176,21 +177,23 @@ func (a *applying) jobEnded(s *Slot) {
 	default:
 		j.Outcome = JobInterrupted
 	}
-	s.Ended = j
+	s.Ended, s.EndedScope = j, r.Scope
 }
 
 // jobRecorded records the job s's last runner held, with run if it's a
-// run of the target of s, and the hook's refusal, if any, now that the slot's logs are copied or its
-// reset has ended without the copy reporting. An interrupted job raises
+// run of the target its runner was registered in, and the hook's refusal,
+// if any, now that the slot's logs are copied or its reset has ended
+// without the copy reporting. An interrupted job raises
 // a notice, which carries the job and its run.
 func (a *applying) jobRecorded(s *Slot, run Run, refused *Refusal) {
 	j := s.Ended
 	if j.Name == "" {
 		return
 	}
-	s.Ended = Job{}
+	scope := s.EndedScope
+	s.Ended, s.EndedScope = Job{}, Scope{}
 	j.Refused = refused
-	if _, scope := a.n.TargetOf(s.Number); run.ID > 0 && scope.covers(run.Repository) {
+	if run.ID > 0 && scope.covers(run.Repository) {
 		j.Run = run
 		j.Run.Number = max(run.Number, 0)
 	}

@@ -49,10 +49,10 @@ type OS interface {
 	// Carry starts carrying out an effect and returns at once. It
 	// reports what comes of it through report, from any goroutine, and
 	// the agent applies the reports in the order they're made. The
-	// effects are node.PrepareSlot, a Listen, node.Interrupt, node.Kill,
+	// effects are node.PrepareSlot, node.CheckExposure, a Listen, node.Interrupt, node.Kill,
 	// node.ResetSlot, node.DeleteSlot, node.InstallRunnerApp,
-	// node.DeleteInstall, node.Wipe, node.ApplyBudget, node.ApplyCache and
-	// node.SetAuthorized.
+	// node.DeleteInstall, node.Wipe, node.ApplyBudget, node.ApplyCache,
+	// node.ApplyDrives and node.SetAuthorized.
 	Carry(effect any, report func(node.Event))
 }
 
@@ -161,10 +161,11 @@ type Agent struct {
 	ctx           context.Context
 	tasks         sync.WaitGroup
 
-	// The loop's own state.
-	err   error
-	queue []agentstore.Event
-	wake  *time.Timer
+	// The loop's own state. started is whether Run has come to Started.
+	started bool
+	err     error
+	queue   []agentstore.Event
+	wake    *time.Timer
 	// dialer keeps the connection to the Hub, and link is the one it
 	// holds now, or nil.
 	dialer *dialer
@@ -250,11 +251,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 	}
 	a.hubSince = time.Now()
-	// The OS keeps no list of authorized users across a restart, and the
+	// The OS keeps no lists of authorized users across a restart, and the
 	// runners it starts before the Hub's next settings must get the
 	// node's (ADR 0021).
 	if n := a.store.Node(); n.Enrolled {
-		a.machine(node.SetAuthorized{Owner: n.Scope.Owner, Logins: slices.Clone(n.Authorized)})
+		a.machine(node.SetAuthorized{Lists: slices.Clone(n.Authorized)})
 	}
 	// The node doesn't store whether the agent has Full Disk Access, so
 	// it's told before any log is replayed, which would otherwise clear
@@ -268,6 +269,12 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	a.apply(node.Started{Alive: found.Alive, Installs: found.Installs, Machine: a.c.Resources, Cache: found.Cache, Console: found.Console, NoFullDiskAccess: found.NoFullDiskAccess})
 	close(a.running)
+	// A drive that arrives, leaves or is reformatted is checked as it
+	// does, with the drives allowed for jobs as Started's ApplyDrives
+	// gave them, as an allow is (#513).
+	if w, ok := a.c.OS.(DriveWatcher); ok {
+		w.WatchDrives(a.CheckDrives)
+	}
 	for a.err == nil {
 		select {
 		case <-ctx.Done():
@@ -378,6 +385,7 @@ func (a *Agent) await(ctx context.Context, reply chan node.Reply) (node.Reply, e
 func (a *Agent) apply(e agentstore.Event) []node.Effect {
 	switch e := e.(type) {
 	case node.Started:
+		a.started = true
 		a.console, a.noFullDiskAccess = e.Console, e.NoFullDiskAccess
 	case node.Console:
 		a.console = e.Account
@@ -405,13 +413,16 @@ func (a *Agent) applyOne(e agentstore.Event) []node.Effect {
 		return nil
 	}
 	now := time.Now()
+	checked, ok := e.(node.ExposureChecked)
+	late := ok && !a.store.Node().Awaits(checked)
 	effects, err := a.store.Apply(e, now)
 	if err != nil {
 		a.fail(err)
 		return nil
 	}
 	a.log.Info("applied " + describe(e))
-	if e, ok := e.(node.Event); ok {
+	if e, ok := e.(node.Event); ok && !late {
+		// A check's late result says nothing newer than the slot's latest.
 		if c, ok := diagnostics.CheckOf(e, now); ok {
 			a.checks[c.Slot] = c
 		}
@@ -490,8 +501,14 @@ func (a *Agent) carry(eff node.Effect) {
 		// The slots' checks were of the accounts the wipe deletes.
 		clear(a.checks)
 		a.machine(eff)
+	case node.CheckExposure:
+		// Before Started, as a dead runner's log is applied, the OS doesn't
+		// know the drives allowed for jobs yet. Started asks for it again.
+		if a.started {
+			a.machine(eff)
+		}
 	case node.PrepareSlot, node.Interrupt, node.Kill, node.ResetSlot, node.DeleteSlot,
-		node.InstallRunnerApp, node.DeleteInstall, node.ApplyBudget, node.ApplyCache, node.SetAuthorized, node.AnswerDesktopJob:
+		node.InstallRunnerApp, node.DeleteInstall, node.ApplyBudget, node.ApplyCache, node.SetAuthorized, node.AnswerDesktopJob, node.ApplyDrives:
 		a.machine(eff)
 	case node.WakeAt:
 		a.wake.Reset(max(time.Until(eff.At), 0))
@@ -594,7 +611,7 @@ func (a *Agent) received(conn *wire.Conn, m any) {
 	case wire.Granted:
 		delete(a.asked, m.Slot)
 		a.jit[m.Runner] = m.JITConfig
-		a.apply(node.Granted{Slot: m.Slot, Runner: m.Runner, Desktop: m.Desktop})
+		a.apply(node.Granted{Slot: m.Slot, Runner: m.Runner, Target: m.Target, Desktop: m.Desktop})
 	case node.GrantFailed:
 		delete(a.asked, m.Slot)
 		a.apply(m)
@@ -836,7 +853,7 @@ func (a *Agent) enrollAtHub(eff node.EnrollAtHub) {
 				a.apply(node.EnrollFailed{ID: eff.ID, Reason: answer.Refused})
 			default:
 				a.apply(agentstore.Accepted{
-					EnrollAccepted: node.EnrollAccepted{ID: eff.ID, Zone: eff.Zone, Target: answer.Target, Machine: a.c.Resources, Console: a.console, NoFullDiskAccess: a.noFullDiskAccess},
+					EnrollAccepted: node.EnrollAccepted{ID: eff.ID, Zone: eff.Zone, Machine: a.c.Resources, Console: a.console, NoFullDiskAccess: a.noFullDiskAccess},
 					Node:           answer.Node,
 					Hub:            agentstore.Hub{ID: answer.Hub, URL: en.code.URL, Pin: en.code.Pin},
 				})

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meschoening/silkpool/internal/availability"
 	"github.com/meschoening/silkpool/internal/node"
 )
 
@@ -19,9 +20,11 @@ func (r Records) Apply(e Event, now time.Time) (Records, []Effect) {
 	if r.Connected == nil {
 		r.Connected = map[string]Connection{}
 	}
+	r.Slots, r.Mints = maps.Clone(r.Slots), maps.Clone(r.Mints)
 	a := &applying{r: &r, now: now}
 	a.record(e)
 	a.settle()
+	a.slots()
 	if at := r.deadline(); !at.IsZero() {
 		a.emit(WakeAt{At: at})
 	}
@@ -74,7 +77,13 @@ func (a *applying) record(e Event) {
 	case RetireRequested:
 		a.retireRequested(e)
 	case RunnersOutdated:
-		a.outdated(e.Node)
+		a.outdated(func(rec Record) bool { return rec.Node == e.Node && (e.Target == "" || rec.Target == e.Target) })
+	case Move:
+		if rec := a.find(e.Runner); rec != nil && rec.Phase == Live && rec.InService() && rec.ID != 0 && rec.JobSince.IsZero() {
+			a.retire(rec)
+		}
+	case TargetRemoved:
+		a.targetRemoved(e.Target)
 	case Deleted:
 		if rec := a.find(e.Runner); rec != nil && rec.Deleting {
 			a.deleted(rec, e)
@@ -152,6 +161,12 @@ func (a *applying) started() {
 // next report.
 func (a *applying) disconnected(node string) {
 	delete(a.r.Connected, node)
+	for k, s := range a.r.Slots {
+		if k.Node == node {
+			s.Wanted, s.Since = false, time.Time{}
+			a.r.Slots[k] = s
+		}
+	}
 	for i := range a.r.Runners {
 		rec := &a.r.Runners[i]
 		if rec.Node != node {
@@ -199,6 +214,7 @@ func (a *applying) reported(e Reported) {
 			resetting[s.Number] = true
 		}
 	}
+	a.wanted(e)
 	for i := range a.r.Runners {
 		rec := &a.r.Runners[i]
 		if rec.Node != e.Node {
@@ -207,6 +223,7 @@ func (a *applying) reported(e Reported) {
 		if slices.Contains(hosted, rec.Name) {
 			rec.Hosted = true
 		}
+		a.listened(rec, e.Report)
 		switch {
 		case rec.Phase == Stale && rec.Revive == Delivering && slices.Contains(hosted, rec.Name):
 			rec.Revive = Live
@@ -243,6 +260,88 @@ func (a *applying) reported(e Reported) {
 		if rec := &a.r.Runners[i]; rec.Node == e.Node && rec.Phase == Waiting {
 			a.generate(rec)
 		}
+	}
+}
+
+// wanted notes which of the node's slots its report wants runners in: the
+// ones within its slot limit, while it's On duty and isn't being removed.
+// What it reports is held to the limits a slot limit can have.
+func (a *applying) wanted(e Reported) {
+	limit := 0
+	if v := e.Report.Availability; v.Intent == availability.OnDuty && !a.r.Connected[e.Node].Removing {
+		limit = min(v.SlotLimit, availability.MaxSlotLimit)
+	}
+	for k, s := range a.r.Slots {
+		if k.Node == e.Node && s.Wanted != (k.Slot <= limit) {
+			s.Wanted, s.Since = k.Slot <= limit, time.Time{}
+			a.r.Slots[k] = s
+		}
+	}
+	for n := 1; n <= limit; n++ {
+		if _, ok := a.r.Slots[SlotKey{e.Node, n}]; !ok {
+			a.keep(SlotKey{e.Node, n}, Slot{Wanted: true})
+		}
+	}
+}
+
+// listened notes what report shows of rec's runner: that it listens, or
+// holds a job, since when, and so where its slot last listened.
+func (a *applying) listened(rec *Record, report node.Node) {
+	for _, s := range report.Slots {
+		r := s.Runner
+		if s.Phase != node.Hosting || r.Name != rec.Name || s.Number != rec.Slot || !r.Listening && r.Job == "" {
+			continue
+		}
+		if rec.ListeningSince.IsZero() {
+			rec.ListeningSince = a.now
+		}
+		if r.Job != "" && rec.JobSince.IsZero() {
+			rec.JobSince = a.now
+		}
+		k := SlotKey{rec.Node, rec.Slot}
+		if slot := a.r.Slots[k]; slot.Listened != rec.Target {
+			slot.Listened = rec.Target
+			a.keep(k, slot)
+		}
+	}
+}
+
+// mintFailed notes whether the latest mint for rec's slot failed.
+func (a *applying) mintFailed(rec *Record, failed bool) {
+	k := SlotKey{rec.Node, rec.Slot}
+	if s := a.r.Slots[k]; s.Failed != failed {
+		s.Failed = failed
+		a.keep(k, s)
+	}
+}
+
+// keep keeps s as slot k's.
+func (a *applying) keep(k SlotKey, s Slot) {
+	if a.r.Slots == nil {
+		a.r.Slots = map[SlotKey]Slot{}
+	}
+	a.r.Slots[k] = s
+}
+
+// slots notes since when each wanted slot has had no runner in service.
+func (a *applying) slots() {
+	if len(a.r.Slots) == 0 {
+		return
+	}
+	served := map[SlotKey]bool{}
+	for _, rec := range a.r.Runners {
+		if rec.InService() {
+			served[SlotKey{rec.Node, rec.Slot}] = true
+		}
+	}
+	for k, s := range a.r.Slots {
+		switch {
+		case !s.Wanted, served[k]:
+			s.Since = time.Time{}
+		case s.Since.IsZero():
+			s.Since = a.now
+		}
+		a.r.Slots[k] = s
 	}
 }
 
@@ -283,6 +382,8 @@ func (a *applying) retireRequested(e RetireRequested) {
 // asked for it is still there and its target isn't lost or refused.
 func (a *applying) generated(rec *Record, id int64) {
 	rec.ID = id
+	delete(a.r.Mints, rec.Target)
+	a.mintFailed(rec, false)
 	switch {
 	case rec.Phase == Abandoned:
 		a.stale(rec)
@@ -291,7 +392,7 @@ func (a *applying) generated(rec *Record, id int64) {
 		a.stale(rec)
 	default:
 		rec.Phase = Delivering
-		a.emit(Granted{Node: rec.Node, Slot: rec.Slot, Runner: rec.Name, Desktop: rec.Desktop})
+		a.emit(Granted{Node: rec.Node, Slot: rec.Slot, Runner: rec.Name, Target: rec.Target, Desktop: rec.Desktop})
 		if rec.Retiring {
 			a.delete(rec)
 		}
@@ -301,8 +402,19 @@ func (a *applying) generated(rec *Record, id int64) {
 // generateFailed tells the node why its runner couldn't be minted. With
 // no answer, or a 5xx, the registration may exist all the same, so the
 // record goes stale for the comparison to find; otherwise it's dropped.
+// The target backs off by itself, unless the node was at fault.
 func (a *applying) generateFailed(rec *Record, e GenerateFailed) {
 	unavailable := e.Status == 0 || e.Status == 429 || e.Status >= 500
+	if !e.NodesFault {
+		b := a.r.Mints[rec.Target]
+		b.Failed++
+		b.RetryAt = a.now.Add(node.Backoff(b.Failed))
+		if a.r.Mints == nil {
+			a.r.Mints = map[string]Backoff{}
+		}
+		a.r.Mints[rec.Target] = b
+		a.mintFailed(rec, true)
+	}
 	if rec.Phase == Minting {
 		reason := node.GitHubRefused
 		if unavailable {
@@ -317,17 +429,35 @@ func (a *applying) generateFailed(rec *Record, e GenerateFailed) {
 	}
 }
 
-// outdated retires every runner of node in service, DELETE-first. One
-// still being minted is retired as soon as it's granted.
-func (a *applying) outdated(node string) {
+// outdated retires every runner in service that match holds, DELETE-first.
+// One still being minted is retired as soon as it's granted.
+func (a *applying) outdated(match func(Record) bool) {
 	for i := range a.r.Runners {
 		rec := &a.r.Runners[i]
-		if rec.Node != node || rec.stopped() || rec.Phase == Abandoned || rec.Phase == Stale || rec.Phase == dropped {
+		if !match(*rec) || rec.stopped() || rec.Phase == Abandoned || rec.Phase == Stale || rec.Phase == dropped {
 			continue
 		}
-		rec.Retiring, rec.Attempts = true, 0
-		if rec.ID != 0 {
-			a.delete(rec)
+		a.retire(rec)
+	}
+}
+
+// retire starts retiring rec's runner, DELETE-first.
+func (a *applying) retire(rec *Record) {
+	rec.Retiring, rec.Attempts = true, 0
+	if rec.ID != 0 {
+		a.delete(rec)
+	}
+}
+
+// targetRemoved retires every node's runners in target, and forgets the
+// rest of what's remembered of it.
+func (a *applying) targetRemoved(target string) {
+	a.outdated(func(rec Record) bool { return rec.Target == target })
+	delete(a.r.Mints, target)
+	for k, s := range a.r.Slots {
+		if s.Listened == target {
+			s.Listened = ""
+			a.r.Slots[k] = s
 		}
 	}
 }
@@ -426,6 +556,7 @@ func (a *applying) removing(node string) {
 		c.Removing = true
 		a.r.Connected[node] = c
 	}
+	maps.DeleteFunc(a.r.Slots, func(k SlotKey, _ Slot) bool { return k.Node == node })
 	for i := range a.r.Runners {
 		rec := &a.r.Runners[i]
 		if rec.Node != node {
@@ -521,6 +652,9 @@ func (a *applying) name(prefix string, random uint32) string {
 // for it.
 func (a *applying) deleted(rec *Record, e Deleted) {
 	rec.Deleting, rec.Refused = false, e.Status == 422
+	if rec.Refused {
+		rec.RefusedAt = a.now
+	}
 	own := rec.Phase == Stale || rec.Retiring
 	relayed := rec.Relay
 	if _, ok := a.r.Connected[rec.Node]; ok && (relayed || own && e.Status == 204) {

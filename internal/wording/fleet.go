@@ -123,6 +123,9 @@ func (v View) Doing() Doing {
 	case node.Available:
 		return Doing{Line: "Listening on " + plural(listening, "slot")}
 	}
+	if w := v.noTargets(); w != "" {
+		return Doing{Line: strings.TrimSuffix(w, ".")}
+	}
 	return Doing{Line: "Getting a runner ready…"}
 }
 
@@ -270,11 +273,18 @@ func KeyInUse(name string) NoticeText {
 	}
 }
 
-// NoTarget is the Hub's notice that a node has no target.
-func NoTarget(name string) NoticeText {
+// NoTarget is the Hub's notice that a node serves no target, since it
+// excludes every one (excludesAll), or the Hub has none.
+func NoTarget(name string, excludesAll bool) NoticeText {
+	if excludesAll {
+		return NoticeText{
+			Text:   fmt.Sprintf("%s excludes every target, so it runs no jobs.", name),
+			Clears: "Clears once it includes one.",
+		}
+	}
 	return NoticeText{
-		Text:   fmt.Sprintf("No target. %s can't resume until you choose where its runners register.", name),
-		Clears: "Clears once it has a target.",
+		Text:   fmt.Sprintf("The Hub has no targets yet, so %s has no jobs to run.", name),
+		Clears: "Clears once you add a target.",
 	}
 }
 
@@ -435,26 +445,21 @@ func (v View) DraftPreview(d availability.AutoResume) string {
 	return fmt.Sprintf("It doesn't end a pause indefinitely. Pausing with it on would resume %s.", v.Clock.When(d.Next(v.Clock.Now)))
 }
 
-// A SlotsTarget is a target some of a node's slots run jobs for instead
-// of the node's own.
-type SlotsTarget struct {
-	Slots  node.SlotSet
-	Target string
-}
-
-// Targets writes a node's targets: its own, then each target some slots
-// have instead, with the slots, such as
-// "acme/web · slots 2-3: acme/api". A
-// node with no target of its own reads "No target".
-func Targets(own string, slots []SlotsTarget) string {
-	if own == "" {
-		return "No target"
+// NodeTargets writes which of the Hub's targets a node serves, by the
+// ones it excludes: "All", "All but acme/web", or "None: it excludes every
+// target" if that's all of them.
+func NodeTargets(excluded []string, all bool) string {
+	switch {
+	case len(excluded) == 0:
+		return "All"
+	case all:
+		return "None: it excludes every target"
 	}
-	parts := []string{Quote(own)}
-	for _, t := range slots {
-		parts = append(parts, Slots(t.Slots)+": "+Quote(t.Target))
+	quoted := make([]string, len(excluded))
+	for i, t := range excluded {
+		quoted[i] = Quote(t)
 	}
-	return strings.Join(parts, " · ")
+	return "All but " + list(quoted)
 }
 
 // Slots writes a set of slots, as "slot 2" or "slots 2-3, 5".

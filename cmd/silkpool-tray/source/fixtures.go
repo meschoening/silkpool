@@ -52,6 +52,7 @@ var (
 	fromHub   = node.Origin{Surface: node.Dashboard, Login: "alex-ops"}
 	fromAuto  = node.Origin{Surface: node.AutoResume}
 	repoScope = node.Scope{Owner: "acme", Repo: "web"}
+	serves    = []node.Target{{Key: "web", Scope: repoScope}}
 )
 
 // Fixtures are the nodes the fake can show, in its menu's order.
@@ -66,7 +67,7 @@ var Fixtures = []Fixture{
 		if err != nil {
 			return node.Node{}, err
 		}
-		n.Target, n.Scope, n.Connected = "web", repoScope, true
+		n.Targets, n.Connected = serves, true
 		return n, nil
 	}},
 	{"available", "Available", func(at time.Time, zone *time.Location) (node.Node, error) {
@@ -94,6 +95,13 @@ var Fixtures = []Fixture{
 		n := onDuty(zone)
 		n.Availability.SlotLimit = 1
 		n.Slots = []node.Slot{{Number: 1, Phase: node.Requesting}}
+		return n, nil
+	}},
+	{"excludes-all", "On duty, excluding every target", func(at time.Time, zone *time.Location) (node.Node, error) {
+		n := onDuty(zone)
+		n.Targets, n.Excluded = nil, []string{"web"}
+		n.Slots = []node.Slot{{Number: 1}, {Number: 2}}
+		n.IntentSet = set(at, 30, fromCLI, availability.Resume{Base: 6})
 		return n, nil
 	}},
 	{"degraded", "Degraded", func(at time.Time, zone *time.Location) (node.Node, error) {
@@ -129,8 +137,29 @@ var Fixtures = []Fixture{
 		if err != nil {
 			return node.Node{}, err
 		}
-		n.Target, n.Scope, n.Connected, n.NoFullDiskAccess = "web", repoScope, true, true
+		n.Targets, n.Connected, n.NoFullDiskAccess = serves, true, true
 		n.Notices = []node.Notice{{ID: 2, Kind: node.NoticeFullDiskAccess, Raised: at.Add(-2 * time.Minute)}}
+		return n, nil
+	}},
+	{"open-drive", "On duty, with an exFAT drive attached", func(at time.Time, zone *time.Location) (node.Node, error) {
+		n := onDuty(zone)
+		n.Slots = []node.Slot{listening(1), listening(2)}
+		lexar := "Jobs can read I: (LEXARSSD). Its file system, exFAT, keeps no permissions, so Silkpool can't keep jobs off it. Allow it for jobs, eject it, or reformat it as NTFS."
+		n.Drives = node.Drives{Open: []string{lexar}, System: "C:", Volumes: []node.Volume{
+			{ID: "5c1f6a2e-0b3d-11ee-9a8b-806e6f6e6963:1A2B-3C4D", Name: "I:", Label: "LEXARSSD", FileSystem: "exFAT", Open: lexar, NoPermissions: true},
+		}}
+		n.Notices = []node.Notice{{ID: 42, Kind: node.NoticeOpenDrive, Raised: at.Add(-6 * time.Minute), Detail: n.Drives.Open[0]}}
+		return n, nil
+	}},
+	{"open-drive-mac", "On duty, with a drive attached whose ownership macOS ignores", func(at time.Time, zone *time.Location) (node.Node, error) {
+		n := onDuty(zone)
+		n.Machine.MacOS = true
+		n.Slots = []node.Slot{listening(1), listening(2)}
+		lexar := "Jobs can read /Volumes/LexarExternal (LexarExternal). macOS ignores ownership on it, so Silkpool can't keep jobs off it. Allow it for jobs, eject it, or block it with silkpool drives block /Volumes/LexarExternal."
+		n.Drives = node.Drives{Open: []string{lexar}, System: "/", Volumes: []node.Volume{
+			{ID: "5AF563B9-C5EB-474D-B6C5-B8DE2865C540", Name: "/Volumes/LexarExternal", Label: "LexarExternal", FileSystem: "APFS", Open: lexar, IgnoresOwnership: true},
+		}}
+		n.Notices = []node.Notice{{ID: 42, Kind: node.NoticeOpenDrive, Raised: at.Add(-6 * time.Minute), Detail: lexar}}
 		return n, nil
 	}},
 	{"stopped", "Stopped now", func(at time.Time, zone *time.Location) (node.Node, error) {
@@ -160,8 +189,7 @@ func onDuty(zone *time.Location) node.Node {
 			SlotLimit: 2,
 			Revision:  7,
 		},
-		Target:    "web",
-		Scope:     repoScope,
+		Targets:   serves,
 		Connected: true,
 	}
 }
@@ -177,12 +205,12 @@ func set(at time.Time, minutesAgo int, origin node.Origin, e availability.Event,
 // before at.
 func running(at time.Time, number int, job string, minutes int) node.Slot {
 	return node.Slot{Number: number, Phase: node.Hosting, Runner: node.Runner{
-		Name: fmt.Sprintf("build-%d-ab1%d", number, number), Listening: true, Version: "2.338.2",
+		Name: fmt.Sprintf("build-%d-ab1%d", number, number), Target: "web", Scope: repoScope, Listening: true, Version: "2.338.2",
 		Job: job, JobSince: at.Add(-time.Duration(minutes) * time.Minute)}}
 }
 
 // listening is slot number with a runner listening for a job.
 func listening(number int) node.Slot {
 	return node.Slot{Number: number, Phase: node.Hosting, Runner: node.Runner{
-		Name: fmt.Sprintf("build-%d-cd3%d", number, number), Listening: true, Version: "2.338.2"}}
+		Name: fmt.Sprintf("build-%d-cd3%d", number, number), Target: "web", Scope: repoScope, Listening: true, Version: "2.338.2"}}
 }

@@ -47,8 +47,8 @@ type Hub interface {
 	// State returns the Hub's state as of its latest commit.
 	State(ctx context.Context) (hubstore.Hub, error)
 	// HistoryPage returns the page of the Hub's history q picks, newest
-	// first.
-	HistoryPage(ctx context.Context, q hubstore.HistoryQuery) (hubstore.HistoryPage, error)
+	// first, and the Hub's state as of the same commit.
+	HistoryPage(ctx context.Context, q hubstore.HistoryQuery) (hubstore.HistoryPage, hubstore.Hub, error)
 	// Jobs returns the waiting jobs of each of the Hub's targets, as the
 	// Hub last read them from GitHub.
 	Jobs(ctx context.Context) ([]hub.TargetJobs, error)
@@ -173,9 +173,6 @@ func refusalOf(reason error) *Refusal {
 	var taken pool.RenameTaken
 	var invalid node.InvalidName
 	var unknown pool.UnknownTarget
-	var inUse hubstore.TargetInUse
-	var noTarget pool.NoNodeTarget
-	var otherOwner pool.OtherOwner
 	var noConnection hubstore.UnknownConnection
 	switch {
 	case errors.As(reason, &taken):
@@ -184,18 +181,14 @@ func refusalOf(reason error) *Refusal {
 		return &Refusal{Code: "invalid-name", Message: reason.Error()}
 	case errors.As(reason, &unknown):
 		return &Refusal{Code: "unknown-target", Message: reason.Error()}
-	case errors.As(reason, &noTarget):
-		return &Refusal{Code: "no-target", Message: reason.Error()}
-	case errors.As(reason, &otherOwner):
-		return &Refusal{Code: "other-owner", Message: reason.Error()}
-	case errors.As(reason, &inUse):
-		return &Refusal{Code: "target-in-use", Message: reason.Error()}
 	case errors.As(reason, &noConnection):
 		return &Refusal{Code: "unknown-connection", Message: reason.Error()}
 	case errors.Is(reason, node.ErrNoBudget):
 		return &Refusal{Code: "no-budget", Message: reason.Error()}
 	case errors.Is(reason, node.ErrDesktopNotLocal):
 		return &Refusal{Code: "desktop-not-local", Message: reason.Error()}
+	case errors.Is(reason, node.ErrDrivesNotLocal):
+		return &Refusal{Code: "drives-not-local", Message: reason.Error()}
 	case errors.Is(reason, pool.ErrKeepHistory):
 		return &Refusal{Code: "invalid-keep-history", Message: reason.Error()}
 	}
@@ -234,7 +227,7 @@ func findNode(h hubstore.Hub, name string) (pool.Node, error) {
 func findTarget(h hubstore.Hub, written string) (hubstore.Target, error) {
 	i := slices.IndexFunc(h.Targets, func(t hubstore.Target) bool { return strings.EqualFold(t.Key, strings.TrimSpace(written)) })
 	if i < 0 {
-		return hubstore.Target{}, refuse("unknown-target", "the Hub has no target %s: add it with target add first", written)
+		return hubstore.Target{}, refuse("unknown-target", "the Hub has no target %s", written)
 	}
 	return h.Targets[i], nil
 }

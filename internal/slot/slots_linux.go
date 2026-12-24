@@ -72,7 +72,7 @@ type Slots struct {
 	// cache is what the slots know of the node's cache (#381).
 	cache cacheState
 	// authorized is the node's list of authorized users (ADR 0021).
-	authorized authorizedList
+	authorized authorizedLists
 
 	// checkingEngine stands in for the check of what the slots' engines
 	// need (engineTools) and giving the account subordinate IDs,
@@ -176,7 +176,7 @@ func (s *Slots) dispatch() {
 // runner must be waited for: until then, systemd keeps its unit for its
 // exit code. Start fails if the unit doesn't start, and then deletes the
 // config file.
-func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.Value, containers bool, desktop string) error {
+func (s *Slots) Start(ctx context.Context, n int, runner, target string, config secret.Value, containers bool, desktop string) error {
 	if err := checkRunner(runner); err != nil {
 		return err
 	}
@@ -193,7 +193,7 @@ func (s *Slots) Start(ctx context.Context, n int, runner string, config secret.V
 	defer s.use.RUnlock()
 	uid, _ := strconv.Atoi(a.Uid)
 	gid, _ := strconv.Atoi(a.Gid)
-	cache, err := s.cacheStart(n, containers)
+	cache, err := s.cacheStart(n, target, containers)
 	if err != nil {
 		return err
 	}

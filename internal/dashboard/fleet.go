@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"net/http"
@@ -24,7 +25,8 @@ import (
 // has them: Nodes, a table with one row per node, and each node's own
 // page, with its state, slots and commands on the left, and auto-resume,
 // what it runs jobs for, the ask for its diagnostics report
-// (diagnostics.go) and its removal on the right. Nodes ends with the
+// (diagnostics.go) and its removal on the right. Nodes begins with the
+// waiting jobs no node can take, if any (#522), and ends with the
 // pool's recent activity, and a node's left column with its history
 // (history.go), listed as Activity lists them. Both are live:
 // node reports and command replies push their parts again, and the
@@ -143,7 +145,7 @@ func (d *Dashboard) hubNotices(det hubops.Detail) []wording.NoticeText {
 		case pool.NoticeKeyInUse:
 			out = append(out, wording.KeyInUse(det.Name))
 		case pool.NoticeNoTarget:
-			out = append(out, wording.NoTarget(det.Name))
+			out = append(out, wording.NoTarget(det.Name, x.ExcludesAll))
 		case pool.NoticeVersionRefused:
 			out = append(out, wording.VersionRefused(d.hubClock(), x.Since, x.Detail))
 		}
@@ -151,12 +153,15 @@ func (d *Dashboard) hubNotices(det hubops.Detail) []wording.NoticeText {
 	return out
 }
 
-// A nodesPage is Nodes, the fleet view: the pool in a sentence, and a
-// row per node.
+// A nodesPage is Nodes, the fleet view: the waiting jobs no node can
+// take, the pool in a sentence, and a row per node.
 type nodesPage struct {
 	page
-	Pool string
-	Rows []nodeRow
+	// Stuck are the lines about the waiting jobs that are stuck, which
+	// lead to Targets.
+	Stuck []string
+	Pool  string
+	Rows  []nodeRow
 	// Recent is the pool's most recent history.
 	Recent events
 }
@@ -182,7 +187,8 @@ type nodeRow struct {
 	Doing       wording.Doing
 	// Resume and Days are auto-resume's time and days while it's on.
 	Resume, Days string
-	Target       string
+	// Targets says which of the Hub's targets it serves.
+	Targets string
 }
 
 // home serves Nodes, the fleet view.
@@ -196,20 +202,25 @@ func (d *Dashboard) home(w http.ResponseWriter, r *http.Request) {
 		d.failed(w, r, err)
 		return
 	}
+	jobs, err := d.ops.Jobs(r.Context())
+	if err != nil {
+		d.failed(w, r, err)
+		return
+	}
 	recent, err := d.ops.Activity(r.Context(), hubstore.HistoryQuery{Limit: recentLimit})
 	if err != nil {
 		d.failed(w, r, err)
 		return
 	}
-	p := d.nodesPage(f, recent)
+	p := d.nodesPage(f, jobs, recent)
 	p.Login = a.who.Login
 	d.render(w, r, http.StatusOK, "nodes", p)
 }
 
-// nodesPage builds Nodes from f, with recent, the newest page of the
-// pool's history.
-func (d *Dashboard) nodesPage(f hubops.Fleet, recent hubops.Activity) nodesPage {
-	p := nodesPage{page: page{Title: "Nodes", Tab: "nodes", Live: []string{"nodes", "recent"}}, Recent: d.recent(recent)}
+// nodesPage builds Nodes from f, with jobs, the waiting jobs, and recent,
+// the newest page of the pool's history.
+func (d *Dashboard) nodesPage(f hubops.Fleet, jobs hubops.JobList, recent hubops.Activity) nodesPage {
+	p := nodesPage{page: page{Title: "Nodes", Tab: "nodes", Live: []string{"stuck", "nodes", "recent"}}, Stuck: jobs.StuckLines(d.hubClock()), Recent: d.recent(recent)}
 	var views []wording.View
 	for _, det := range f.Nodes {
 		row := d.row(det)
@@ -227,10 +238,7 @@ func (d *Dashboard) row(det hubops.Detail) nodeRow {
 	row := nodeRow{
 		Node: n, ID: det.ID, Path: nodePath(det.Name), Platform: det.Platform(),
 		Notices: len(n.Notices()) + len(det.Notices), Removing: det.Removing, Age: age(n, det),
-		Limit: m.Availability.SlotLimit, Doing: n.Doing(),
-	}
-	if det.Target != "" {
-		row.Target = det.Targets()
+		Limit: m.Availability.SlotLimit, Doing: n.Doing(), Targets: det.Targets(),
 	}
 	for _, s := range m.Slots {
 		run := s.Runner
@@ -254,52 +262,21 @@ func (d *Dashboard) row(det hubops.Detail) nodeRow {
 	return row
 }
 
-// A slotTargetRow is a target some of a node's slots have instead of
-// the node's own, as its page lists it.
-type slotTargetRow struct {
-	// Slots are the slots in words, "Slots 2-3", and Written as a form
-	// sends them back.
-	Slots, Written string
-	Target         string
-	// Above says which of them are above the slot limit, which run no
-	// jobs, or is empty.
-	Above string
+// A servedTarget is one of the Hub's targets, as a node's page lists it:
+// it serves every one it doesn't exclude.
+type servedTarget struct {
+	Target   string
+	Excluded bool
 }
 
-// slotTargetRows returns the rows of ts for a node whose slot limit is
-// limit, or zero while it's never reported one.
-func slotTargetRows(ts []hubops.SlotTarget, limit int) []slotTargetRow {
-	var rows []slotTargetRow
-	for _, t := range ts {
-		set := node.SlotsOf(t.Slots...)
-		row := slotTargetRow{Slots: upper(wording.Slots(set)), Written: set.String(), Target: t.Target}
-		if above := set &^ node.SlotsOf(slotsUpTo(limit)...); limit > 0 && above != 0 {
-			verb := "are above the slot limit, so they take no jobs"
-			if len(above.Numbers()) == 1 {
-				verb = "is above the slot limit, so it takes no jobs"
-			}
-			row.Above = wording.Sentence(wording.Slots(above) + " " + verb)
-		}
-		rows = append(rows, row)
+// servedTargets returns the rows of targets, the Hub's, for a node that
+// excludes excluded.
+func servedTargets(targets, excluded []string) []servedTarget {
+	var rows []servedTarget
+	for _, t := range targets {
+		rows = append(rows, servedTarget{Target: t, Excluded: slices.Contains(excluded, t)})
 	}
 	return rows
-}
-
-// upper returns s with its first letter upper case.
-func upper(s string) string {
-	if s == "" {
-		return s
-	}
-	return strings.ToUpper(s[:1]) + s[1:]
-}
-
-// slotsUpTo returns the slot numbers from 1 to limit.
-func slotsUpTo(limit int) []int {
-	out := make([]int, 0, limit)
-	for n := 1; n <= limit; n++ {
-		out = append(out, n)
-	}
-	return out
 }
 
 // A nodePage is a node's own page.
@@ -340,11 +317,10 @@ type nodePage struct {
 	// Renaming reports Rename open, with Draft in it.
 	Renaming bool
 	Draft    string
-	// Target is its target, and Targets those it can have. SlotTargets
-	// are the targets some of its slots have instead.
-	Target      string
-	Targets     []string
-	SlotTargets []slotTargetRow
+	// Targets are the Hub's targets, each with whether it excludes it, and
+	// ExcludesAll reports that it excludes them all.
+	Targets     []servedTarget
+	ExcludesAll bool
 	PoolLabel   string
 	OS, Arch    string
 	Labels      []string
@@ -568,7 +544,7 @@ func (d *Dashboard) nodePage(f hubops.Fleet, det hubops.Detail, hist hubops.Acti
 		Status: status, Pending: pending, Sending: det.Command != nil && det.Command.State == hubops.CommandSending,
 		Jobs:        len(n.RunningJobs()) > 0,
 		StopConfirm: n.StopConfirm(), RemoveConfirm: wording.HubRemoveConfirm(det.Name, det.Connected, n.RunningJobs()),
-		Target: det.Target, Targets: f.Targets, SlotTargets: slotTargetRows(det.SlotTargets, limit), PoolLabel: f.PoolLabel, OS: det.OS, Arch: det.Arch,
+		Targets: servedTargets(f.Targets, det.ExcludedTargets), ExcludesAll: det.ExcludesAll, PoolLabel: f.PoolLabel, OS: det.OS, Arch: det.Arch,
 		Labels: det.Labels, RunsOn: det.RunsOn, DesktopRunsOn: det.DesktopRunsOn, Diagnostics: diagnosticsPath(det.Name), AboutDiagnostics: wording.DiagnosticsAbout,
 		History: d.nodeHistory(det, hist),
 	}
@@ -938,20 +914,18 @@ func (d *Dashboard) rename(w http.ResponseWriter, r *http.Request) {
 	d.answered(w, r, a, nodePath(c.Node.Name), name, err, answer{in: "settings", name: &to})
 }
 
-// retarget gives the node the target picked: for every slot, or for the
-// slots written.
-func (d *Dashboard) retarget(w http.ResponseWriter, r *http.Request) {
+// exclude has the node exclude a target, and include has it serve one it
+// excluded again.
+func (d *Dashboard) exclude(w http.ResponseWriter, r *http.Request) { d.serve(w, r, d.ops.Exclude) }
+func (d *Dashboard) include(w http.ResponseWriter, r *http.Request) { d.serve(w, r, d.ops.Include) }
+
+func (d *Dashboard) serve(w http.ResponseWriter, r *http.Request, change func(ctx context.Context, from node.Origin, name, target string) (hubops.NodeChange, error)) {
 	a, ok := d.fleetAccess(w, r)
 	if !ok {
 		return
 	}
 	name := r.PathValue("name")
-	target, slots := r.PostFormValue("target"), (*string)(nil)
-	if _, named := r.PostForm["slots"]; named {
-		v := r.PostForm.Get("slots")
-		slots = &v
-	}
-	_, err := d.ops.SetTarget(r.Context(), a.origin(), name, target, slots)
+	_, err := change(r.Context(), a.origin(), name, r.PostFormValue("target"))
 	d.answered(w, r, a, nodePath(name), name, err, answer{in: "settings"})
 }
 

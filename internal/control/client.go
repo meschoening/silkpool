@@ -246,6 +246,13 @@ func (c *Client) SetHubURL(ctx context.Context, url string) error {
 	return err
 }
 
+// CheckDrives has the agent check the machine's drives other than the
+// system drive at once, so its status lists them as they are now.
+func (c *Client) CheckDrives(ctx context.Context) error {
+	_, err := c.do(ctx, message{Type: typeCheckDrives}, typeDone)
+	return err
+}
+
 // Diagnostics returns the agent's diagnostics report.
 func (c *Client) Diagnostics(ctx context.Context) (diagnostics.Report, error) {
 	m, err := c.do(ctx, message{Type: typeDiagnostics}, typeDiagnostics)

@@ -171,7 +171,12 @@ func (s *Slots) jobEnded(ctx context.Context, name string, deadline time.Time) e
 //     process could have made one before it was killed.
 //  5. Unload its profile: each slot's host unloaded what it loaded as
 //     its listener ended, and nothing of the account runs now, so it
-//     waits, up to profileWait, for Windows to let the profile go.
+//     waits, up to profileWait, for Windows to let the profile go. If
+//     it's still loaded then, as something outside Silkpool can leave it,
+//     it tries once to unload it itself, as reg unload does. Windows
+//     refuses while a program has a key in it open: then the step fails,
+//     naming the program, and the next clean tries again (unloadProfile,
+//     #519). It never forces the unload, or ends the program.
 //  6. Delete its profile, which the next host's LoadUserProfile makes
 //     again.
 //  7. Empty its Recycle Bin: its own folder, $Recycle.Bin\<SID>, on each
@@ -287,7 +292,7 @@ func (s *Slots) killAll(ctx context.Context, sid string) error {
 }
 
 // waitUnloaded waits, up to profileWait, until Windows no longer has
-// sid's profile loaded.
+// sid's profile loaded, and then tries to unload it (unloadProfile).
 func (s *Slots) waitUnloaded(ctx context.Context, sid string) error {
 	deadline := time.Now().Add(s.profileWait)
 	for {
@@ -296,7 +301,7 @@ func (s *Slots) waitUnloaded(ctx context.Context, sid string) error {
 			return err
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("its profile is still loaded %v after nothing of it ran", s.profileWait)
+			return s.unloadProfile(sid)
 		}
 		select {
 		case <-time.After(s.poll):

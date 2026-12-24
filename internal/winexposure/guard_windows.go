@@ -31,49 +31,86 @@ func put(h windows.Handle, sid *windows.SID, g guard) error {
 // SeRestorePrivilege, opening each path as it is, never following a
 // reparse point at its end: a reparse point, or a path that's gone or
 // that it can't open, it leaves, and so does a file or folder with no
-// DACL, which the read check then finds again.
-func GuardReads(ctx context.Context, a Account, paths []string, note func(Place) error) error {
+// DACL, which the read check then finds again. It returns those whose
+// volume it found can't be written to, which makes it an open drive
+// (ADR 0027). One off the system drive, whose root is system, such as
+// C:\, it tells note by its volume path, as the handle it guards through
+// names it, so the uninstall finds a removable drive's guard whatever
+// letter the drive has then.
+func GuardReads(ctx context.Context, a Account, paths []string, system string, note func(Place) error) (readOnly []string, err error) {
 	user, err := tokenUser(a.Token)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return onThread(0, func(*thread) error {
+	err = onThread(0, func(*thread) error {
 		for _, p := range paths {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := guardRead(p, user, note); err != nil {
+			switch err := guardRead(p, user, system, note); {
+			case writeProtected(err):
+				readOnly = append(readOnly, p)
+			case err != nil:
 				return err
 			}
 		}
 		return nil
 	})
+	return readOnly, err
 }
 
-func guardRead(path string, user *windows.SID, note func(Place) error) error {
+// writeProtected reports whether err says a volume can't be written to.
+func writeProtected(err error) bool {
+	return isAny(err, windows.ERROR_WRITE_PROTECT, windows.STATUS_MEDIA_WRITE_PROTECTED)
+}
+
+func guardRead(path string, user *windows.SID, system string, note func(Place) error) error {
 	h, err := openPath(path, windows.READ_CONTROL|windows.WRITE_DAC)
 	switch {
 	case gone(err), blocked(err):
 		return nil
+	case writeProtected(err):
+		return err
 	case err != nil:
 		return &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	defer windows.CloseHandle(h)
+	// A drive pulled out once it's open takes what's on it away, which
+	// it leaves, as it leaves a path that's gone.
+	off := !Under(path, system)
 	id, err := identify(h)
+	if off && gone(err) {
+		return nil
+	}
 	if err != nil {
 		return &os.PathError{Op: "read", Path: path, Err: err}
 	}
 	if id.reparse() {
 		return nil
 	}
-	if err := note(Place{Path: path, Volume: id.volume, ID: id.id}); err != nil {
+	recorded := path
+	if off {
+		if recorded, err = volumePathOf(h); gone(err) {
+			return nil
+		} else if err != nil {
+			return &os.PathError{Op: "read the volume path of", Path: path, Err: err}
+		}
+	}
+	if err := note(Place{Path: recorded, Volume: id.volume, ID: id.id}); err != nil {
 		return err
 	}
 	g := readGuardFile
 	if id.folder() {
 		g = readGuardFolder
 	}
-	return guardErr(put(h, user, g), path)
+	err = put(h, user, g)
+	if writeProtected(err) {
+		return err
+	}
+	if off && gone(err) {
+		return nil
+	}
+	return guardErr(err, path)
 }
 
 // GuardPlaces puts the write guard for the account a's token again on
@@ -204,8 +241,22 @@ func tokenUser(t windows.Token) (*windows.SID, error) {
 // keeping whether it's protected from inheritance and whether it was
 // inherited automatically as they were. Windows keeps the latter only
 // if it's asked to (SE_DACL_AUTO_INHERIT_REQ), which leaves the DACL's
-// inherited entries as they are.
+// inherited entries as they are: edit changes only its explicit ones.
 func editDACL(h windows.Handle, edit func(acl []byte) ([]byte, bool, error)) error {
+	return storeDACL(h, edit, true)
+}
+
+// editInherited is editDACL for an edit that may take inherited entries
+// away, as the copies of a guard below it, which it sets as edit gives
+// them: asked to keep the DACL inherited automatically, Windows would
+// keep the inherited entries it had, whatever edit took away (#512).
+func editInherited(h windows.Handle, edit func(acl []byte) ([]byte, bool, error)) error {
+	return storeDACL(h, edit, false)
+}
+
+// storeDACL is editDACL, asking Windows to keep the DACL inherited
+// automatically only with autoInherit.
+func storeDACL(h windows.Handle, edit func(acl []byte) ([]byte, bool, error), autoInherit bool) error {
 	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return err
@@ -238,7 +289,7 @@ func editDACL(h windows.Handle, edit func(acl []byte) ([]byte, bool, error)) err
 	}
 	kept := windows.SECURITY_DESCRIPTOR_CONTROL(windows.SE_DACL_PROTECTED | windows.SE_DACL_AUTO_INHERITED)
 	set := control & kept
-	if set&windows.SE_DACL_AUTO_INHERITED != 0 {
+	if autoInherit && set&windows.SE_DACL_AUTO_INHERITED != 0 {
 		set |= windows.SE_DACL_AUTO_INHERIT_REQ
 	}
 	if err := next.SetControl(kept|windows.SE_DACL_AUTO_INHERIT_REQ, set); err != nil {
@@ -275,6 +326,146 @@ func Unguard(ctx context.Context, sid *windows.SID, places []Place) error {
 		}
 		return nil
 	})
+}
+
+// UnguardTree is Unguard for a drive the operator allowed for jobs (ADR
+// 0027): besides each guard's own entry on each of places, it takes off
+// the copies of it on what's inside a guarded folder (withoutCopies),
+// which would keep the account off it although the drive is allowed.
+// Below that it walks down only into folders that held such a copy: a
+// folder made before its guard was put got none, so neither did
+// anything made in it since. It never follows a reparse point. A file
+// or folder below that's gone it leaves, and one it can't open or
+// change it names, carrying on with the rest.
+func UnguardTree(ctx context.Context, sid *windows.SID, places []Place) error {
+	return onThread(0, func(*thread) error {
+		var errs []error
+		for _, p := range places {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := unguard(p, sid); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			errs = append(errs, unguardBelowPlace(ctx, p, sid))
+		}
+		return errors.Join(errs...)
+	})
+}
+
+// unguardBelowPlace takes the copies of the guard's entry for
+// sid off what's below p, if it's the folder p records.
+func unguardBelowPlace(ctx context.Context, p Place, sid *windows.SID) error {
+	h, err := openPath(p.Path, windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES)
+	if gone(err) {
+		return nil
+	}
+	if err != nil {
+		return &os.PathError{Op: "open", Path: p.Path, Err: err}
+	}
+	id, err := identify(h)
+	if err != nil || !id.folder() || id.volume != p.Volume || id.id != p.ID {
+		windows.CloseHandle(h)
+		return nil
+	}
+	return unguardBelow(ctx, h, p.Path, sid)
+}
+
+// unguardBelow takes the copies of the guard's entry for sid
+// off each entry in the folder h is open on, at path, with
+// FILE_LIST_DIRECTORY, and walks down into each folder that holds one
+// first: a folder keeps its copy until all below it is done, so a walk
+// cut short finds it again next time. It closes h.
+func unguardBelow(ctx context.Context, h windows.Handle, path string, sid *windows.SID) error {
+	f := os.NewFile(uintptr(h), path)
+	defer f.Close()
+	entries, err := f.ReadDir(-1)
+	if err != nil {
+		return &os.PathError{Op: "list", Path: path, Err: err}
+	}
+	var errs []error
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		p := Join(path, e.Name())
+		c, err := openAt(h, e.Name(), windows.READ_CONTROL|windows.WRITE_DAC|windows.FILE_READ_ATTRIBUTES, 0)
+		switch {
+		case gone(err):
+			continue
+		case err != nil:
+			errs = append(errs, &os.PathError{Op: "open", Path: p, Err: err})
+			continue
+		}
+		errs = append(errs, unguardEntry(ctx, c, p, sid))
+		windows.CloseHandle(c)
+	}
+	return errors.Join(errs...)
+}
+
+// unguardEntry takes the copies of the guard's entry for sid
+// (withoutCopies) off what c is open on, at path, with READ_CONTROL and WRITE_DAC: off
+// what's below it first, if it's a folder that holds one.
+func unguardEntry(ctx context.Context, c windows.Handle, path string, sid *windows.SID) error {
+	id, err := identify(c)
+	if gone(err) {
+		return nil
+	}
+	if err != nil {
+		return &os.PathError{Op: "read", Path: path, Err: err}
+	}
+	// A copy's form follows whether it's a directory, a junction among
+	// them; the walk goes into a folder alone, never through a reparse
+	// point.
+	folder := id.attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0
+	has := false
+	err = editDACL(c, func(acl []byte) ([]byte, bool, error) {
+		_, unmarked, _ := withoutCopies(acl, sidBytes(sid), false, folder)
+		_, marked, _ := withoutCopies(acl, sidBytes(sid), true, folder)
+		has = unmarked || marked
+		return acl, false, nil
+	})
+	switch {
+	case errors.Is(err, errNoDACL) || gone(err):
+		return nil
+	case err != nil:
+		return &os.PathError{Op: "read the DACL of", Path: path, Err: err}
+	case !has:
+		return nil
+	}
+	if id.folder() {
+		l, err := reopen(c, windows.FILE_LIST_DIRECTORY, windows.FILE_DIRECTORY_FILE|windows.FILE_SYNCHRONOUS_IO_NONALERT)
+		if gone(err) {
+			return nil
+		}
+		if err != nil {
+			return &os.PathError{Op: "open", Path: path, Err: err}
+		}
+		// Its copy stays until all below it is done, so a walk cut short
+		// comes back for what's below.
+		if err := unguardBelow(ctx, l, path, sid); err != nil {
+			return err
+		}
+	}
+	// An unmarked copy is an explicit entry, which editDACL takes off
+	// keeping the DACL inherited automatically, if it is; only an
+	// inherited one needs editInherited, which can't (#512).
+	inherited := false
+	err = editDACL(c, func(acl []byte) ([]byte, bool, error) {
+		out, changed, err := withoutCopies(acl, sidBytes(sid), false, folder)
+		if err == nil {
+			_, inherited, _ = withoutCopies(out, sidBytes(sid), true, folder)
+		}
+		return out, changed, err
+	})
+	if err == nil && inherited {
+		err = editInherited(c, func(acl []byte) ([]byte, bool, error) { return withoutCopies(acl, sidBytes(sid), true, folder) })
+	}
+	if err != nil && !errors.Is(err, errNoDACL) && !gone(err) {
+		return &os.PathError{Op: "take Silkpool's denial away from", Path: path, Err: err}
+	}
+	return nil
 }
 
 func unguard(p Place, sid *windows.SID) error {

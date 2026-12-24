@@ -140,9 +140,10 @@ const (
 	Unchecked = "unchecked"
 )
 
-// CheckOf returns the exposure check a slot's preparation reports, at
-// the time it was applied. Every preparation runs the check, so Prepared
-// is one that passed. A preparation that failed for want of the runner
+// CheckOf returns the exposure check a slot's preparation reports, or
+// the check alone of a slot the node doesn't want (#508), at the time it
+// was applied. Every preparation runs the check, so Prepared is one that
+// passed. A preparation that failed for want of the runner
 // application says nothing of it.
 func CheckOf(e node.Event, at time.Time) (Check, bool) {
 	stamp := store.Stamp(at)
@@ -156,6 +157,15 @@ func CheckOf(e node.Event, at time.Time) (Check, bool) {
 		case node.SlotCantStart:
 			return Check{Slot: e.Slot, Result: Failed, At: stamp, Detail: e.Detail}, true
 		}
+	case node.ExposureChecked:
+		c := Check{Slot: e.Slot, Result: Failed, At: stamp, Detail: e.Detail}
+		switch e.Outcome {
+		case node.CheckPassed:
+			c.Result = Passed
+		case node.CheckFound:
+			c.Result = Found
+		}
+		return c, true
 	}
 	return Check{}, false
 }

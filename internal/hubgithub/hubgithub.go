@@ -147,12 +147,19 @@ func (g *GitHub) mint(ctx context.Context, h hubstore.Hub, w registration.Genera
 		// a runner minted before that check would miss its stop, were
 		// the target public again by then. So it needs no client.
 		err = fmt.Errorf("the Hub refuses the target until its next check finds it serves no public repository (%s): %w", pt.RefusedFor, github.ErrPublic)
+	} else if _, held := h.Pool.Targets[w.Target]; !held {
+		// One the operator removed keeps what its DELETEs need, but gets no
+		// new runner.
+		err = fmt.Errorf("%w target %q", errMissing, w.Target)
 	} else {
 		t, cl, err = g.target(h, w.Target)
 	}
+	nodesFault := false
 	if err == nil {
 		var labels []string
-		if labels, err = runnerLabels(h, w.Node, w.Desktop); err == nil {
+		labels, err = runnerLabels(h, w.Node, w.Desktop)
+		nodesFault = err != nil
+		if err == nil {
 			ev, config := cl.Mint(ctx, t.GitHub, w.Runner, labels, mrand.Uint32())
 			switch ev := ev.(type) {
 			case registration.Generated:
@@ -166,7 +173,7 @@ func (g *GitHub) mint(ctx context.Context, h hubstore.Hub, w registration.Genera
 			return ev
 		}
 	}
-	failed := registration.GenerateFailed{Runner: w.Runner, Detail: secret.Scrub(err.Error())}
+	failed := registration.GenerateFailed{Runner: w.Runner, Detail: secret.Scrub(err.Error()), NodesFault: nodesFault}
 	if errors.Is(err, github.ErrPublic) {
 		g.logIf(ctx, slog.LevelInfo, "the Hub mints no runner in a refused target", "node", w.Node, "runner", w.Runner, "target", secret.Scrub(w.Target))
 	} else {
@@ -315,6 +322,10 @@ func (g *GitHub) list(ctx context.Context, h hubstore.Hub, w hub.ListRunners) []
 // TargetRegained once a lost one is listed again. An organization target
 // is listed again only if its runner group can be read too.
 //
+// A target the operator removed is checked while a runner is still
+// registered there, and is only ever found lost or refused, which stops
+// what's left of it as it does any other's.
+//
 // It applies TargetRefused once a target may serve a public repository:
 // a repository target whose repository the list shows public
 // (github.Public), which costs no request of its own, or an organization
@@ -336,12 +347,17 @@ func (g *GitHub) checkTargets(ctx context.Context, h hubstore.Hub, w hub.CheckTa
 		g.logIf(ctx, slog.LevelInfo, "couldn't list the installation's repositories", "connection", w.Account, "err", err)
 	}
 	var events []hubstore.Event
-	for _, t := range h.Targets {
+	for _, t := range slices.Concat(h.Targets, h.Dropped) {
 		if t.Connection != w.Account {
 			continue
 		}
-		pt := h.Pool.Targets[t.Key]
+		pt, held := h.Pool.Targets[t.Key]
 		lost, refused := !pt.Lost.IsZero(), !pt.Refused.IsZero()
+		if !held {
+			// The operator removed it, and only the runners still registered
+			// there are left, whose records say what's been found.
+			lost, refused = stopped(h, t.Key)
+		}
 		public, known := github.Public(t.GitHub, repos, err)
 		// An organization target's key holds its group's name as GitHub
 		// gave it when the target was added, so the refusal's lines scrub
@@ -364,7 +380,7 @@ func (g *GitHub) checkTargets(ctx context.Context, h hubstore.Hub, w hub.CheckTa
 		case !lost && github.Lost(t.GitHub, repos, err):
 			g.logIf(ctx, slog.LevelWarn, "the Hub can no longer see a target on GitHub", "target", t.Key, "err", err)
 			events = append(events, pool.TargetLost{Target: t.Key})
-		case lost && err == nil && !github.Lost(t.GitHub, repos, nil) && (!t.GitHub.IsOrganization() || known):
+		case held && lost && err == nil && !github.Lost(t.GitHub, repos, nil) && (!t.GitHub.IsOrganization() || known):
 			g.logIf(ctx, slog.LevelInfo, "the Hub can see a lost target on GitHub again", "target", t.Key)
 			events = append(events, pool.TargetRegained{Target: t.Key})
 		}
@@ -372,7 +388,7 @@ func (g *GitHub) checkTargets(ctx context.Context, h hubstore.Hub, w hub.CheckTa
 		case known && public && !refused:
 			g.logIf(ctx, slog.LevelWarn, "the Hub refuses a target that may serve a public repository, and has its nodes stop its runners", append(args, "reason", reason.String())...)
 			events = append(events, pool.TargetRefused{Target: t.Key, Reason: reason})
-		case known && !public && refused:
+		case held && known && !public && refused:
 			g.logIf(ctx, slog.LevelInfo, "the Hub serves a refused target again", append(args, "was", pt.RefusedFor.String())...)
 			events = append(events, pool.TargetServed{Target: t.Key})
 		}
@@ -446,14 +462,27 @@ func (g *GitHub) Group(ctx context.Context, c hubstore.Connection, t github.Targ
 // Hub doesn't hold.
 var errMissing = errors.New("the Hub holds no")
 
-// target returns the Hub's target key and the client of its
+// stopped reports whether every runner still registered in the target key,
+// which the operator removed, was stopped because the target was lost, and
+// because it was refused.
+func stopped(h hubstore.Hub, key string) (lost, refused bool) {
+	lost, refused = true, true
+	for _, r := range h.Records.Runners {
+		if r.Target == key {
+			lost, refused = lost && r.Lost, refused && r.TargetRefused
+		}
+	}
+	return lost, refused
+}
+
+// target returns the Hub's target key, one the operator removed whose
+// registrations aren't all gone included, and the client of its
 // connection.
 func (g *GitHub) target(h hubstore.Hub, key string) (hubstore.Target, *github.Client, error) {
-	i := slices.IndexFunc(h.Targets, func(t hubstore.Target) bool { return t.Key == key })
-	if i < 0 {
+	t, ok := h.Target(key)
+	if !ok {
 		return hubstore.Target{}, nil, fmt.Errorf("%w target %q", errMissing, key)
 	}
-	t := h.Targets[i]
 	j := slices.IndexFunc(h.Connections, func(c hubstore.Connection) bool { return c.Account == t.Connection })
 	if j < 0 {
 		return t, nil, fmt.Errorf("%w GitHub connection %q for target %q", errMissing, t.Connection, key)

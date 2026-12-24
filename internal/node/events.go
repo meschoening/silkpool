@@ -76,14 +76,14 @@ type Enroll struct {
 
 // EnrollAccepted tells a machine that isn't enrolled that the Hub
 // accepted its Enroll. It becomes a node as New makes it, in Zone, the
-// zone EnrollAtHub carried, with Target, the Hub's default target.
+// zone EnrollAtHub carried. The targets it serves come with its first
+// HubSettings.
 // Enrolling also checks its slot, which checks the machine's service
 // account and runs the exposure check: a hit doesn't undo the enrollment, but shows
 // on the slot.
 type EnrollAccepted struct {
-	ID     string
-	Zone   *time.Location
-	Target string
+	ID   string
+	Zone *time.Location
 	// Machine is what the agent knows of the machine, as Started has it,
 	// Console who's signed in at its console, as Console last had it, and
 	// NoFullDiskAccess whether a Mac's agent hasn't Full Disk Access, as
@@ -103,23 +103,24 @@ type EnrollFailed struct {
 }
 
 // HubSettings relays the node's Hub-owned settings, which aren't
-// commands and carry no revision. Target names the node's target, or is
-// empty if it has none, and Scope is what it covers. SlotTargets give
-// some slots a target of their own. RunnerApp is the runner application
-// its targets run, the newest if they differ, with its SHA-256 for the
+// commands and carry no revision. Targets are the targets the node
+// serves, in the order of the Hub's list, and Excluded the Hub's other
+// ones, which the node excludes. RunnerApp is the runner application its
+// targets run, the newest if they differ, with its SHA-256 for the
 // node's platform: while it isn't installed, the node asks for its
-// install with InstallRunnerApp. Authorized are the GitHub logins whose
-// jobs the node's runners run (ADR 0021), the list of its targets'
-// GitHub connection, or nil if the Hub sent none, as an older Hub
-// doesn't: the node then takes no runners. Every HubSettings has the
-// agent write the list where the job-started hook reads it, with
-// SetAuthorized.
+// install with InstallRunnerApp. Authorized are the lists of authorized
+// users (ADR 0021) of the accounts whose targets the node serves, but
+// for an account the Hub has no list for. HubSettings that change them
+// have the agent write them where the job-started hook reads them, with
+// SetAuthorized. OlderHub reports that the Hub is from before nodes
+// shared its targets, so the settings say nothing of them, and the node
+// takes no runners (ADR 0028).
 type HubSettings struct {
-	Target      string
-	Scope       Scope
-	SlotTargets []SlotTarget
-	RunnerApp   RunnerApp
-	Authorized  []string
+	Targets    []Target
+	Excluded   []string
+	RunnerApp  RunnerApp
+	Authorized []AuthorizedList
+	OlderHub   bool
 }
 
 // InstallReady reports that the verified install of a version of the
@@ -197,13 +198,41 @@ type PrepareFailed struct {
 	Detail string
 }
 
+// ExposureChecked reports how the exposure check a CheckExposure asked
+// for ended: Slot and Asked are the effect's. The node takes it only
+// while that check is the one it waits for (Awaits), so one that comes
+// late, as once the node wants the slot again, changes nothing.
+type ExposureChecked struct {
+	Slot    int
+	Asked   time.Time
+	Outcome CheckOutcome
+	// Detail names what the check found and its fix, as a PrepareFailed
+	// with SlotExposed does, or says why it couldn't run.
+	Detail string
+}
+
+// A CheckOutcome is how an exposure check ended.
+type CheckOutcome int
+
+const (
+	// CheckFailed couldn't run, or failed for another reason than a hit,
+	// so it shows nothing about the slot.
+	CheckFailed CheckOutcome = iota
+	// CheckPassed found nothing.
+	CheckPassed
+	// CheckFound found something outside the slot that it can open.
+	CheckFound
+)
+
 // Granted reports that the Hub granted a slot a runner, and its JIT
-// config, which the agent keeps. Desktop reports that the Hub minted it
+// config, which the agent keeps. Target is the target the Hub chose for
+// it, which the runner is registered in (ADR 0028). Desktop reports that the Hub minted it
 // with the desktop label, as RequestRunner asked (ADR 0022): a Hub that
 // doesn't know desktop runners never says so.
 type Granted struct {
 	Slot    int
 	Runner  string
+	Target  string
 	Desktop bool
 }
 
@@ -332,6 +361,7 @@ func (Removed) event()         {}
 func (Acknowledged) event()    {}
 func (Prepared) event()        {}
 func (PrepareFailed) event()   {}
+func (ExposureChecked) event() {}
 func (Granted) event()         {}
 func (GrantFailed) event()     {}
 func (StartFailed) event()     {}
@@ -393,8 +423,21 @@ type PrepareSlot struct {
 	Desktop string
 }
 
+// CheckExposure asks the agent to run the machine's exposure check alone,
+// for a free slot the node doesn't want that failed with SlotExposed
+// (Recheck), and to apply ExposureChecked with the same Slot and Asked.
+// It isn't a preparation: the agent neither cleans the service account,
+// readies the cache nor starts a survey, waits for no other slot, and
+// goes by the latest survey.
+type CheckExposure struct {
+	Slot int
+	// Asked is when the node asked, which tells this check's result from
+	// an earlier one's that comes late.
+	Asked time.Time
+}
+
 // RequestRunner asks the agent to request a runner for a slot from the
-// Hub, and to apply Granted or GrantFailed.
+// Hub, which chooses its target, and to apply Granted or GrantFailed.
 type RequestRunner struct {
 	Slot int
 	// Desktop asks for a runner with the desktop label in place of the
@@ -406,8 +449,11 @@ type RequestRunner struct {
 // slot, from a root linked to the install of Version, then to report it
 // with Listening, JobStarted and ListenerExited, or with StartFailed.
 type StartListener struct {
-	Slot    int
-	Runner  string
+	Slot   int
+	Runner string
+	// Target is the target the runner is registered in, whose folder of
+	// the cache its job gets.
+	Target  string
 	Version string
 	// Containers is the runner's mode, as the node records it: with a
 	// container engine of its own, or without (#380). The agent refuses a
@@ -470,16 +516,13 @@ type EnrollAtHub struct {
 // background, and the agent applies InstallReady or InstallFailed.
 type InstallRunnerApp struct{ Version, SHA256 string }
 
-// SetAuthorized asks the agent to write the node's list of authorized
-// GitHub users where every slot's job-started hook reads it, as each job
-// starts (ADR 0021). Nil writes an empty list, which refuses every job.
-// Owner is the GitHub account the list is for, the owner of the node's
-// targets: the hook refuses a job of another account's repository, as one
-// of a runner registered before the node's targets changed.
-type SetAuthorized struct {
-	Owner  string
-	Logins []string
-}
+// SetAuthorized asks the agent to write the node's lists of authorized
+// GitHub users, one for each account, where every slot's job-started hook
+// reads them, as each job starts (ADR 0021). None refuse every job. The
+// hook checks a job against the list of the account that owns its
+// repository, and refuses one of an account with no list, as one of a
+// runner registered before the node stopped serving its target.
+type SetAuthorized struct{ Lists []AuthorizedList }
 
 // DeleteInstall asks the agent to delete the install of a version of the
 // runner application, which no runner uses any more.
@@ -516,6 +559,7 @@ type WakeAt struct{ At time.Time }
 func (Reply) effect()            {}
 func (AutoResumed) effect()      {}
 func (PrepareSlot) effect()      {}
+func (CheckExposure) effect()    {}
 func (RequestRunner) effect()    {}
 func (StartListener) effect()    {}
 func (RetireRunner) effect()     {}

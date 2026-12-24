@@ -62,22 +62,39 @@ type NameTaken struct {
 // GenerateFailed reports that GitHub didn't generate a runner's JIT
 // config. Status is GitHub's HTTP status, 429 for any rate limit, or 0
 // if GitHub couldn't be reached or didn't answer. With no answer, or a
-// 5xx, the registration may exist all the same.
+// 5xx, the registration may exist all the same. NodesFault reports that
+// it failed for the node, not the target, as when the node's platform is
+// unknown, so the target doesn't back off for it.
 type GenerateFailed struct {
-	Runner string
-	Status int
-	Detail string
+	Runner     string
+	Status     int
+	Detail     string
+	NodesFault bool
 }
 
 // RetireRequested relays a node's request to retire a runner, as its
 // RetireRunner effect makes it.
 type RetireRequested struct{ Node, Runner string }
 
-// RunnersOutdated reports that a node's runners carry labels or a target
-// it no longer has, after the operator edited them. The Hub retires each
-// runner DELETE-first: an idle one is stopped and minted again, and a
-// busy one keeps its job.
-type RunnersOutdated struct{ Node string }
+// RunnersOutdated reports that a node's runners carry labels it no longer
+// has, after the operator edited them, or, with Target, that the node no
+// longer serves Target, so only its runners there are outdated. The Hub
+// retires each runner DELETE-first: an idle one is stopped and minted
+// again, and a busy one keeps its job.
+type RunnersOutdated struct{ Node, Target string }
+
+// Move tells the Hub that a slot moves from its runner's target to
+// another, where a job waits (ADR 0028). The Hub retires that runner
+// alone, DELETE-first, and the slot's next request then gets one where
+// the job waits. A runner that GitHub refuses to delete (422) is left
+// alone, as any retired one is. One that isn't live and idle, as the
+// records have it, stays as it is.
+type Move struct{ Runner string }
+
+// TargetRemoved tells the Hub that the operator removed a target. Every
+// node's runners there are retired DELETE-first, as RunnersOutdated has
+// it, and nothing else is remembered of it.
+type TargetRemoved struct{ Target string }
 
 // Deleted reports the result of a DeleteRunner. Status is GitHub's HTTP
 // status, or 0 if GitHub couldn't be reached. TargetVisible reports that
@@ -173,6 +190,8 @@ func (NameTaken) event()       {}
 func (GenerateFailed) event()  {}
 func (RetireRequested) event() {}
 func (RunnersOutdated) event() {}
+func (Move) event()            {}
+func (TargetRemoved) event()   {}
 func (Deleted) event()         {}
 func (TargetLost) event()      {}
 func (TargetRefused) event()   {}
@@ -201,11 +220,12 @@ type GenerateJITConfig struct {
 }
 
 // Granted sends a node the runner granted to a slot, with its JIT
-// config.
+// config and the target it's registered in.
 type Granted struct {
 	Node    string
 	Slot    int
 	Runner  string
+	Target  string
 	Desktop bool
 }
 

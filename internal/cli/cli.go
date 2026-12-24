@@ -101,6 +101,7 @@ Commands:
   cache [on|off|empty] [flags]       Show or change the cache folder jobs keep between them.
   containers [on|off] [flags]        Show or change whether jobs may run containers (Linux).
   desktop [on|off|forget|auto]       Show or change desktop jobs, which open windows as you (macOS), or approve or deny one.
+  drives [allow|block <drive>]       List the drives, or allow one for jobs or block it again (Windows, macOS).
   enroll <code> [--name <name>]      Enroll this machine in a Hub. %[1]s
   remove [--force] [--yes] [--json]  Remove this machine from its Hub. %[1]s
   set-hub-url <url> [--json]         Point this node at its Hub's new URL. %[1]s
@@ -160,6 +161,7 @@ func init() {
 		"cache":          runCache,
 		"containers":     runContainers,
 		"desktop":        runDesktop,
+		"drives":         runDrives,
 		"enroll":         runEnroll,
 		"remove":         runRemove,
 		"set-hub-url":    runSetHubURL,

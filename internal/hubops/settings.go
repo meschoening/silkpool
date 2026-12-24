@@ -209,12 +209,11 @@ type Status struct {
 	Connections []Connection `json:"connections"`
 	// Nodes counts the nodes that aren't tombstones, Connected those
 	// connected, and Removed the tombstones.
-	Nodes         int    `json:"nodes"`
-	Connected     int    `json:"connected"`
-	Removed       int    `json:"removed"`
-	Targets       int    `json:"targets"`
-	DefaultTarget string `json:"default_target,omitempty"`
-	PoolLabel     string `json:"pool_label"`
+	Nodes     int    `json:"nodes"`
+	Connected int    `json:"connected"`
+	Removed   int    `json:"removed"`
+	Targets   int    `json:"targets"`
+	PoolLabel string `json:"pool_label"`
 }
 
 // A Listener is the Hub's listener: its mode, and the address it
@@ -260,7 +259,7 @@ func (o *Ops) Status(ctx context.Context) (Status, error) {
 		URL: s.BaseURL, Listener: Listener{Mode: string(s.Listener.Mode), Address: s.Listener.Address}, Fingerprint: o.c.Fingerprint,
 		Version: o.c.Version, Protocol: o.c.Protocol, Accepts: []int{o.c.Protocol},
 		Operator: s.Operator, Setup: Setup{Step: string(s.Setup), Done: slices.Index(Steps, s.Setup) + 1, Of: len(Steps)},
-		Connections: []Connection{}, Targets: len(h.Targets), DefaultTarget: s.DefaultTarget, PoolLabel: s.PoolLabel,
+		Connections: []Connection{}, Targets: len(h.Targets), PoolLabel: s.PoolLabel,
 	}
 	if o.c.Protocol > 1 {
 		out.Accepts = append(out.Accepts, o.c.Protocol-1)

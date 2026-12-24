@@ -102,8 +102,8 @@ Enrollment codes:
 Nodes:
   node list                            Show each node.
   node rename <name> <new-name>        Rename a node.
-  node set-target <name> <target> [--slots <slots>]
-                                       Give a node, or some of its slots, another target.
+  node exclude <name> <target>         Have a node run no more jobs for a target.
+  node include <name> <target>         Have a node serve a target it excluded again.
   node label add|remove <name> <label>...
                                        Add or remove a node's own labels.
   node remove <name> [--yes]           Remove a node from the Hub for good.
@@ -112,7 +112,7 @@ Nodes:
 Targets:
   target list                          Show the targets and the nodes on each.
   target available                     Show what GitHub offers as targets.
-  target add|remove|default <target>   Add or remove a target, or make it the default.
+  target add|remove <target>           Add or remove a target. Every node serves it unless you exclude it there.
   pool-label [<label>]                 Show or rename the pool label.
 
 Who may run jobs:
@@ -142,14 +142,14 @@ func init() {
 		"version":    runVersion,
 		"code":       noun("code", map[string]command{"new": runCodeNew, "list": runCodeList, "revoke": runCodeRevoke}),
 		"node": noun("node", map[string]command{
-			"list": runNodeList, "rename": runNodeRename, "set-target": runNodeSetTarget,
+			"list": runNodeList, "rename": runNodeRename, "exclude": runNodeServe("exclude"), "include": runNodeServe("include"),
 			"label":   noun("node label", map[string]command{"add": runLabels("add"), "remove": runLabels("remove")}),
 			"remove":  runNodeRemove,
 			"desktop": noun("node desktop", map[string]command{"on": runNodeDesktop("on"), "off": runNodeDesktop("off")}),
 		}),
 		"target": noun("target", map[string]command{
 			"list": runTargetList, "available": runTargetAvailable,
-			"add": runTarget("add"), "remove": runTarget("remove"), "default": runTarget("default"),
+			"add": runTarget("add"), "remove": runTarget("remove"),
 		}),
 		"pool-label": runPoolLabel,
 		"jobs":       runJobs,

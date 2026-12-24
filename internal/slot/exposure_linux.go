@@ -43,6 +43,18 @@ type Exposed struct {
 
 func (e *Exposed) Error() string { return e.Detail }
 
+// exposedBy returns the detail of the hit err is, if it's one.
+func exposedBy(err error) (string, bool) {
+	var exposed *Exposed
+	if !errors.As(err, &exposed) {
+		return "", false
+	}
+	return exposed.Detail, true
+}
+
+// checkAlone is Check, for CheckExposure.
+func (s *Slots) checkAlone(ctx context.Context) error { return s.Check(ctx) }
+
 // Ready readies slot n for a runner, as PrepareSlot asks, and returns
 // what the node applies: Prepared, or PrepareFailed with SlotCantStart or
 // SlotExposed. It checks the machine's service account (PrepareAccount)
